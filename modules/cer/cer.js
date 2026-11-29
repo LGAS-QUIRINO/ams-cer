@@ -187,6 +187,7 @@ function navItems(noCashbook = false) {
     ...(noCashbook ? [] : [{ key: 'cashbook', label: 'Cashbook', icon: 'book', href: '#/cer/cashbook' }]),   // barangays only
     { section: true, label: 'EXAMINATION' },
     { key: 'verify', label: 'Verification', icon: 'book', href: '#/cer/verify' },
+    { key: 'turnover', label: 'Turnover', icon: 'swap', href: '#/cer/turnover' },
     { key: 'reports', label: 'Reports', icon: 'overview', href: '#/cer/reports' }];
 }
 
@@ -336,7 +337,7 @@ export async function render(ctx) {
   installGuard();
   const me = refs.me ? refs.me.data : { name: ctx.session.name || ctx.session.email };
   const roleText = [refs.me?.data.position, roleLine(refs)].filter(Boolean).join(' · ');
-  if (parts[0] === 'forms' || parts[0] === 'collections' || parts[0] === 'advances' || parts[0] === 'banks' || parts[0] === 'count' || parts[0] === 'verify' || parts[0] === 'reports' || parts[0] === 'cashbook') {
+  if (parts[0] === 'forms' || parts[0] === 'collections' || parts[0] === 'advances' || parts[0] === 'banks' || parts[0] === 'count' || parts[0] === 'verify' || parts[0] === 'reports' || parts[0] === 'cashbook' || parts[0] === 'turnover') {
     // Accountable Forms (Forms Register, Accountable Officer view, RAAF Reconciliation) and Collections & Deposits.
     DRAFT = null;
     // Opening Collections & Deposits from another screen starts on tab 1 (SCD); redraws on the same screen keep the tab.
@@ -346,7 +347,7 @@ export async function render(ctx) {
     if (parts[0] === 'count' && LASTPART !== 'count') (await import('./count.js')).resetTabs();
     LASTPART = parts[0];
     const { body, crumb, wire, subExtra } = parts[0] === 'forms' ? await (await import('./forms.js')).formsView(ctx)
-      : parts[0] === 'collections' ? await (await import('./collections.js')).collectionsView(ctx) : parts[0] === 'advances' ? await (await import('./advances.js')).advancesView(ctx) : parts[0] === 'banks' ? await (await import('./banks.js')).banksView(ctx) : parts[0] === 'count' ? await (await import('./count.js')).countView(ctx) : parts[0] === 'verify' ? await (await import('./verify.js')).verifyView(ctx) : parts[0] === 'cashbook' ? await (await import('./cashbook.js')).cashbookView(ctx) : await (await import('./reports.js')).reportsView(ctx);
+      : parts[0] === 'collections' ? await (await import('./collections.js')).collectionsView(ctx) : parts[0] === 'advances' ? await (await import('./advances.js')).advancesView(ctx) : parts[0] === 'banks' ? await (await import('./banks.js')).banksView(ctx) : parts[0] === 'count' ? await (await import('./count.js')).countView(ctx) : parts[0] === 'turnover' ? await (await import('./turnover.js')).turnoverView(ctx): parts[0] === 'verify' ? await (await import('./verify.js')).verifyView(ctx) : parts[0] === 'cashbook' ? await (await import('./cashbook.js')).cashbookView(ctx) : await (await import('./reports.js')).reportsView(ctx);
     const cer0 = await loadCer();
     const sub = selBar(refs, cer0) + (subExtra || '');   // e.g. Collections: Import ORs for the whole auditee
     app.innerHTML = moduleFrame({ title: 'Cash<br>Examination', items: navItems(pickIsLgu(refs, cer0)), active: parts[0], crumb, me, roleText, body, sub });

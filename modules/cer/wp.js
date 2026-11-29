@@ -638,7 +638,47 @@ export async function downloadReport(c, ver) {
   // adjusted balances).
   { const sets = (c.brs || await bankReconSets(c.audit, c.refs).catch(() => [])).filter((x) => x.state === 'ok');
     sets.forEach((x, i) => brsSheets(wb, x, c, sets.length > 1 ? ` ${i + 1}` : '')); }
+  if (c.tov) tovSheet(wb, c);
   await save(wb, `CER - ${fileBase(c)}.xlsx`);
+}
+// Inventory and Turnover of Accountability (Turnover): one sheet, as on the screen.
+function tovSheet(wb, c) {
+  const D = c.tov, { agency, station, prep } = c;
+  const F = { name: 'Times New Roman', size: 11 }, thin = { style: 'thin' }, box = { top: thin, left: thin, bottom: thin, right: thin }, NUM = '#,##0.00;(#,##0.00);"-"';
+  const ws = wb.addWorksheet('Turnover');
+  ws.pageSetup = { paperSize: 14, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.5, right: 0.5, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } };
+  [30, 26, 10, 14, 14, 20].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  let r = 1;
+  const line = (t, b, center = true) => { ws.mergeCells(`A${r}:F${r}`); const cl = ws.getCell(`A${r}`); cl.value = clean(t); cl.font = { ...F, bold: !!b }; cl.alignment = { horizontal: center ? 'center' : 'left', wrapText: true }; r++; };
+  const row = (vals, opt = {}) => { vals.forEach((v, i) => { const cl = ws.getCell(r, i + 1); cl.value = typeof v === 'number' ? v : clean(v ?? ''); cl.font = { ...F, bold: !!opt.bold }; if (opt.box) cl.border = box; if (typeof v === 'number') cl.numFmt = opt.int && i === 2 ? '0' : NUM; }); r++; };
+  line('Republic of the Philippines'); line(agency, true); line(station); r++;
+  line('INVENTORY AND TURNOVER OF ACCOUNTABILITY', true); r++;
+  row(['Outgoing Accountable Officer', `${D.out.name}${D.out.designation ? ' · ' + D.out.designation : ''}`]);
+  row(['Incoming Accountable Officer', D.inc ? `${D.inc.name}${D.inc.designation ? ' · ' + D.inc.designation : ''}` : '']);
+  row(['Date of Turnover', fmtDate(D.date)]); row(['Reason', D.reasonText || '']); if (D.rec?.orderNo) row(['Office Order No.', D.rec.orderNo]); r++;
+  line('I. CASH TURNED OVER', true, false);
+  row(['Accountability', 'Per Books', 'Cash Counted', 'Remarks'], { bold: true, box: true });
+  D.cash.books.forEach((b) => row([b.label, b.books, b.inv ?? '', b.ca ? 'Not transferable; to be liquidated or refunded' : 'Turned over'], { box: true }));
+  row(['Total Cash Turned Over', '', D.cash.turned, ''], { bold: true, box: true }); r++;
+  line('II. ACCOUNTABLE FORMS TURNED OVER', true, false);
+  row(['Name of Form', 'Inclusive Serial Nos.', 'Qty.', 'Denomination', 'Amount', 'Status'], { bold: true, box: true });
+  if (D.forms.length) D.forms.forEach((x) => row([x.name, x.ser, x.qty, x.face || '', x.face ? x.amount : '', x.status === 'done' ? 'Transferred' : 'Not transferred'], { box: true, int: true }));
+  else row(['None', '', '', '', '', ''], { box: true });
+  r++;
+  line('III. CHECKBOOKS TURNED OVER', true, false);
+  row(['Inclusive Check Nos. (unused)', '', 'Qty.', '', '', 'Status'], { bold: true, box: true });
+  if (D.checks.length) D.checks.forEach((x) => row([x.ser, '', x.qty, '', '', x.status === 'done' ? 'Transferred' : 'Not transferred'], { box: true, int: true }));
+  else row(['None', '', '', '', '', ''], { box: true });
+  r++;
+  line('IV. CASH ADVANCES (NOT TRANSFERABLE)', true, false);
+  if (D.ca) { row(['Unliquidated, last cash exam', '', '', '', D.ca.beg], { box: true }); row(['Add: Cash advances granted', '', '', '', D.ca.granted], { box: true }); row(['Less: Liquidations and refunds', '', '', '', D.ca.liq], { box: true });
+    row([`Unliquidated, ${fmtDate(D.date)} (to be liquidated or refunded before clearance)`, '', '', '', D.ca.bal], { bold: true, box: true }); }
+  else row(['None'], { box: true });
+  r++;
+  line('The undersigned outgoing accountable officer hereby turns over, and the incoming accountable officer acknowledges receipt of, the cash and the accountable forms itemized above.', false, false); r += 2;
+  row(['Turned over by:', '', 'Received by:', '', 'Witnessed by:']); r += 2;
+  row([D.out.name, '', D.inc ? D.inc.name : '', '', prep.name], { bold: true });
+  row(['Outgoing Accountable Officer', '', 'Incoming Accountable Officer', '', [prep.pos, prep.des].filter(Boolean).join(' · ')]);
 }
 
 /* ---------- Working papers (Excel): drawn like the screen ----------

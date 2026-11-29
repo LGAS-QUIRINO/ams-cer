@@ -15,6 +15,7 @@ import { esc, toast, $, $$ } from '../../js/ui.js';
 import { mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, autoPreparer, autoReviewer } from './cer.js';
 import { loadForms, saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
 import { accountability, fundSplit } from './verify.js';
+import { tovData, tovHtml, tovId } from './turnover.js';
 import { WP, wpLines, wpHtml, rsaHtml, wireWp, downloadReport, downloadWp } from './wp.js';
 
 const flat = (r) => ({ id: r.id, ...r.data });
@@ -61,6 +62,9 @@ export async function reportsView(ctx) {
   const sRows = exam ? saafRows(f, exam.o.id, exam, A0.from, A0.to, advs) : [];
   const hasMv = sRows.some(isMvRow), hasNo = sRows.some((r) => !isMvRow(r)) || !sRows.length, both = hasMv && hasNo;
   const REPS = REPORTS.flatMap((x) => (x[0] !== 'saaf' ? [x] : both ? [['saaf', 'Annex B.1 · SAAF (without money value)'], ['saafm', 'Annex B.2 · SAAF with Money Value']] : hasMv ? [['saafm', 'Annex B · SAAF with Money Value']] : [x]));
+  // Inventory and Turnover of Accountability: once a turnover is started for this officer (Turnover).
+  const tovRec = exam ? bset0.map(flat).find((x) => x.id === tovId(exam)) || null : null;
+  if (tovRec) REPS.push(['tov', 'Inventory and Turnover of Accountability']);
   const rep = REPS.some(([k]) => k === q.get('rep')) ? q.get('rep') : q.get('rep') === 'saaf' && hasMv ? 'saafm' : q.get('rep') === 'saafm' && !hasMv ? 'saaf' : '74a';
   const top = `<div class="panel cd-bar rp-bar">
       <div class="field"><label for="rp-audit">Cash Examination</label><select class="input" id="rp-audit">${audits.map((a) => `<option value="${esc(a.id)}" ${a.id === audit.id ? 'selected' : ''}>${esc(agencyName(refs, refs.lgu[a.lguId]))} · ${esc(fmtDate(a.countDate))}</option>`).join('')}</select></div>
@@ -85,10 +89,11 @@ export async function reportsView(ctx) {
   const sign = (label, p, extra = '') => `<div class="rp-sign"><span>${label}</span><b>${esc(p.name || ' ')}</b><small>${esc([p.pos, p.des].filter(Boolean).join(' · ') || extra)}</small></div>`;
   const ctx2 = { refs, f, audit, exam, o, A, agency, station, prep, rev, sign, ver, advs, liqs, annexNo: both ? 'ANNEX B.1' : 'ANNEX B', annexMv: both ? 'ANNEX B.2' : 'ANNEX B', hasMv, hasNo: sRows.some((r) => !isMvRow(r)) };
   if (rep === 'brs') ctx2.brs = await bankReconSets(audit, refs);
+  if (tovRec) ctx2.tov = tovData(f, audit, exam, A, tovRec);
   const isWp = WP[rep];
   const w = isWp ? wpLines(ctx2, rep, ver) : null;
   const doc = rep === '74a' ? gf74a(ctx2) : rep === 'saaf' ? saaf(ctx2) : rep === 'saafm' ? saafMv(ctx2) : rep === 'soac' ? soa(ctx2, 'col') : rep === 'soad' ? soa(ctx2, 'ca')
-    : rep === 'rsa' ? { html: rsaHtml(ctx2, ver) } : rep === 'brs' ? brsHtml(ctx2) : rep === 'cnp' ? cnpHtml(ctx2) : rep === 'fnp' ? fnpHtml(ctx2) : { html: wpHtml(ctx2, rep, ver, true) };
+    : rep === 'tov' ? tovHtml(ctx2) : rep === 'rsa' ? { html: rsaHtml(ctx2, ver) } : rep === 'brs' ? brsHtml(ctx2) : rep === 'cnp' ? cnpHtml(ctx2) : rep === 'fnp' ? fnpHtml(ctx2) : { html: wpHtml(ctx2, rep, ver, true) };
   const miss = [!prepId && 'the ATM in Prepared by', !revId && 'the ATL in Reviewed by'].filter(Boolean);
   const who = miss.length ? `<div class="cd-info">Choose ${miss.join(' and ')} in Audit Setup; the reports show blank names until then.</div>` : '';
   const note = who + (!A.count && rep === '74a' ? '<div class="cd-info">No cash count saved yet for this officer: part B is blank. Save it in Cash Count.</div>' : '');
