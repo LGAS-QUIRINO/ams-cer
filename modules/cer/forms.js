@@ -962,6 +962,26 @@ export async function transferBooklet(refs, f, b, off, date, why, whyt = '', not
   await store.save('cer_booklets', b.id, next, by(refs));
   return { whole: false, a: t.a, z: t.z, newId: nid };
 }
+// Undoes a transfer made by transferBooklet (Turnover: wrong date): a whole booklet goes back to the outgoing officer; a split
+// one is joined back (the new officer's part removed, ORs encoded on it relinked to the booklet). d: { a, z, newId }.
+export async function undoTransfer(refs, f, id, d) {
+  const b = f.booklets.find((x) => x.id === id); if (!b) return false;
+  const lastIdx = (h, act) => { for (let i = h.length - 1; i >= 0; i--) if (h[i].action === act && !h[i].copied && (!h[i].rng || (+h[i].rng[0] === +d.a && +h[i].rng[1] === +d.z))) return i; return -1; };
+  if (!d.newId || d.newId === id) {
+    const h = [...(b.history || [])], i = lastIdx(h, 'transferred'); if (i < 0) return false;
+    const ev = h[i]; h.splice(i, 1);
+    const prev = h.filter((x) => ['issued', 'imported', 'direct', 'matcheddirect', 'transferred', 'logbook'].includes(x.action) && x.officerId === ev.fromId).pop();
+    await store.save('cer_booklets', id, { ...strip(b), officerId: ev.fromId, issuedDate: prev?.date || b.issuedDate, history: h }, by(refs));
+    return true;
+  }
+  const nb = f.booklets.find((x) => x.id === d.newId);
+  const h = [...(b.history || [])], i = lastIdx(h, 'transferredOut'); if (i >= 0) h.splice(i, 1);
+  const un = Array.isArray(b.unusedAtStart) ? mergeRanges([...b.unusedAtStart.map((r) => [r[0], r[1]]), [+d.a, +d.z]]) : b.unusedAtStart;
+  await store.save('cer_booklets', id, { ...strip(b), to: Math.max(b.to, +d.z), qty: Math.max(b.to, +d.z) - b.from + 1, ...(Array.isArray(b.unusedAtStart) ? { unusedAtStart: un } : {}), history: h }, by(refs), { quiet: true });
+  for (const x of f.ors.filter((o) => o.bookletId === d.newId)) { const { id: oid, ...rest } = x; await store.save('cer_ors', oid, { ...rest, bookletId: id }, by(refs), { quiet: true }); }
+  if (nb) await store.save('cer_booklets', nb.id, strip(nb), by(refs), { deleted: true });
+  return true;
+}
 // What a transfer moves: the whole booklet when nothing is used (or no serial numbers); else the unused numbers at its end
 // (the used part, and any skipped numbers before the last used one, stay with the outgoing officer). none: nothing unused at the end.
 // date: as of the transfer date (the numbers used before that day; ORs issued on or after it are the new officer's).

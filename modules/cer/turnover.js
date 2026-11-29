@@ -12,9 +12,9 @@
 //     face, newId, date } } }
 // The report "Inventory and Turnover of Accountability" (Reports) is made from the same data (tovData).
 import { store } from '../../js/store.js';
-import { esc, toast, $, $$ } from '../../js/ui.js';
+import { esc, toast, modal, $, $$ } from '../../js/ui.js';
 import { isAuditor, hasRole, by, mayView, cycleOk, pickAudit, pickExam, remember, agencyName, fmtDate, money, num } from './cer.js';
-import { loadForms, FORM_SHORT, faceOf, MV_FORMS, held, transferPart, transferBooklet, bookletUnused } from './forms.js';
+import { loadForms, FORM_SHORT, faceOf, MV_FORMS, held, transferPart, transferBooklet, undoTransfer, bookletUnused } from './forms.js';
 import { tagSameDay } from './collections.js';
 import { listT, liqOwners } from '../src/journal.js';
 import { accountability } from './verify.js';
@@ -118,6 +118,7 @@ export async function turnoverView(ctx) {
   const pend = [...D.forms, ...D.checks].filter((r) => r.status !== 'done').length;
   const formsP = `<div class="panel"><h3 class="cer-h3">II. Accountable forms turned over</h3>${tbl(D.forms, false)}
     <h3 class="cer-h3" style="margin-top:14px">III. Checkbooks turned over</h3>${tbl(D.checks, true)}
+    ${rec && isAuditor(refs) && Object.keys(rec.done || {}).length ? `<div class="cd-actions" style="justify-content:flex-start"><button class="btn" type="button" id="tv-undo">Undo the transfers</button><span class="dim">Puts the transferred booklets back with ${esc(o.name)}, e.g. to correct the date of turnover.</span></div>` : ''}
     ${enc && rec && pend ? `<div class="cd-actions" style="justify-content:flex-start"><button class="btn primary" type="button" id="tv-go" ${D.inc ? '' : 'disabled'}>Transfer ticked to ${esc(D.inc ? D.inc.name : 'the incoming AO')}</button></div>
       <p class="af-note">All are ticked: untick a booklet to keep it out. Each ticked booklet is transferred in the Forms Register (reason: Turnover of accountability); a partly used one transfers only its unused end. You can also transfer one booklet at a time in Accountable Forms.</p>` : ''}</div>`;
   // IV. Cash advances
@@ -142,6 +143,17 @@ export async function turnoverView(ctx) {
     };
     // Unticking keeps a booklet out (saved, so the report shows it as not transferred).
     $$('.tv-k').forEach((k) => { k.onchange = async () => { const s = new Set(rec.skip || []); if (k.checked) s.delete(k.value); else s.add(k.value); await store.save('cer_settings', tovId(exam), { ...(({ id, ...x }) => x)(rec), skip: [...s] }, by(refs), { quiet: true }); rec.skip = [...s]; }; });
+    const ub = $('#tv-undo'); if (ub) ub.onclick = async () => {
+      const ds = Object.entries(rec.done || {}), list = ds.map(([, d]) => `${FORM_SHORT[d.form] || d.form} ${d.bn ? 'BN. ' + d.bn : rangeTxt(d.a, d.z)}`);
+      const ok = await modal({ title: 'Undo the transfers?', body: `<p style="margin:0">These go back to <b>${esc(o.name)}</b>, as before the transfer of ${esc(fmtDate(D.date))}:</p><ul>${list.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+        <p class="af-note">A booklet that was split is joined back; ORs already encoded on the incoming officer's part stay, linked to the booklet. The transfers leave the Booklet History and Verification. Then correct the date and transfer again.</p>`,
+        buttons: [{ label: 'Cancel', value: false }, { label: 'Undo the transfers', cls: 'primary', value: true }] });
+      if (!ok) return;
+      ub.disabled = true; let n = 0; const left = {};
+      for (const [id, d] of ds) { if (await undoTransfer(refs, f, id, d)) n++; else left[id] = d; }
+      await store.save('cer_settings', tovId(exam), { ...(({ id, ...x }) => x)(rec), done: left }, by(refs));
+      toast(`${n} transfer${n === 1 ? '' : 's'} undone.${Object.keys(left).length ? ` ${Object.keys(left).length} could not be undone.` : ''}`, n ? 'ok' : 'bad');
+    };
     const gb = $('#tv-go'); if (gb) gb.onclick = async () => {
       if (!D.inc) return toast('Choose and save the incoming officer first.', 'bad');
       const ids = $$('.tv-k').filter((k) => k.checked).map((k) => k.value); if (!ids.length) return toast('Tick at least one booklet.', 'bad');
