@@ -1988,6 +1988,11 @@ function presentedIn(m, ownId) {
     remSers(x).forEach(([a, z, fk]) => mine.forEach(([b, y, fk2]) => { if (b <= z && a <= y && (!fk || !fk2 || sameF(fk, fk2))) out.push({ a: Math.max(a, b), z: Math.min(z, y), rec, kind }); })); });
   return out;
 }
+// Only a report before this one is "already presented" (the first presentation is not flagged): earlier date, or the same
+// date and a lower No.; a line not yet in a report comes after every report.
+const repBefore = (r, own) => { if (!r || r.pending) return false; if (!own || own.pending) return true; const a = String(r.date || ''), b = String(own.date || '');
+  return a < b || (a === b && String(r.no || '').localeCompare(String(own.no || ''), undefined, { numeric: true }) < 0); };
+function presentedEarlier(m, ownId) { const own = (LO_REMS.find((x) => x.id === ownId) || {}).rec; return presentedIn(m, ownId).filter((h) => repBefore(h.rec, own)); }
 const presentedText = (hits) => hits.map((h) => `${h.a === h.z ? h.a : `${h.a}–${h.z}`} in ${repName(h.rec, h.kind || 'RCD')}`).join('; ');
 // The collector's RCD of the line is credited to bank: tagged (in her RCD, deposited by the bank credit; not in her SAAF).
 function remCheck(f, m, ownId) { return remCheck0(f, m, ownId) + (m && m.bkLO ? ` <span class="pill p-part" title="${esc(`The collector's RCD${m.bkNo ? ' No. ' + m.bkNo : ''} is credited to bank: counted here as received and credited to bank on the same date (not in the undeposited, not in the SAAF).`)}">Credited to bank</span>` : ''); }
@@ -2002,7 +2007,7 @@ export function presentedAll(f, m, ownId) {
   const amtIn = (rs) => r2(ors.filter((x) => rs.some(([p, q]) => +x.serial >= p && maxSer(x) <= q)).reduce((n, x) => n + rawAmt(x), 0));
   const parts = []; let taken = [];
   // In another RCD of this LO.
-  const byRep = new Map(); (ownId !== undefined ? presentedIn(m, ownId) : []).forEach((h) => { const k = h.rec.id || repName(h.rec, h.kind || 'RCD'); const g = byRep.get(k) || { where: repName(h.rec, h.kind || 'RCD'), rs: [] }; g.rs.push([h.a, h.z]); byRep.set(k, g); });
+  const byRep = new Map(); (ownId !== undefined ? presentedEarlier(m, ownId) : []).forEach((h) => { const k = h.rec.id || repName(h.rec, h.kind || 'RCD'); const g = byRep.get(k) || { where: repName(h.rec, h.kind || 'RCD'), rs: [] }; g.rs.push([h.a, h.z]); byRep.set(k, g); });
   byRep.forEach((g) => { const rs = mergeRanges(g.rs); parts.push({ rs, where: g.where, amt: amtIn(rs) }); taken = taken.concat(rs); });
   // At the last cash exam.
   const sb = serBefore(f, m.collectorId, a, z, fk), brs = taken.length ? subtractRanges(sb.rs, taken) : sb.rs;
@@ -2013,7 +2018,7 @@ export function presentedAll(f, m, ownId) {
   const cr = m.colReportId ? f.reports.find((r) => r.id === m.colReportId) : fd !== undefined ? colRepOf(f, m, fd || '') : null;
   if (cr && ors.some((x) => x.reportId === cr.id)) {
     const by = new Map(); ors.filter((x) => x.reportId && x.reportId !== cr.id && !taken.some(([p, q]) => +x.serial >= p && maxSer(x) <= q)).forEach((x) => { const g = by.get(x.reportId) || []; g.push([+x.serial, maxSer(x)]); by.set(x.reportId, g); });
-    by.forEach((rs0, rid) => { const rr = f.reports.find((r) => r.id === rid), rs = mergeRanges(rs0); parts.push({ rs, where: rr ? repName(rr, rr.kind || 'RCD') : 'another report', amt: amtIn(rs) }); taken = taken.concat(rs); });
+    by.forEach((rs0, rid) => { const rr = f.reports.find((r) => r.id === rid), rs = mergeRanges(rs0); if (rr && !repBefore(rr, cr)) return; parts.push({ rs, where: rr ? repName(rr, rr.kind || 'RCD') : 'another report', amt: amtIn(rs) }); taken = taken.concat(rs); });
   }
   // Cancelled pieces of it (forms with money value), not already counted above: in the RCD at the denomination, no collection.
   const notTaken = (x) => !taken.some(([p, q]) => +x.serial >= p && maxSer(x) <= q);
@@ -2038,7 +2043,7 @@ function remCheck0(f, m, ownId) {
       const lab = [pp.length ? `Already presented · ${rsTxt(pa.rs)}` : '', pa.cx ? `Cancelled · ${rsTxt(pa.cx.rs)}` : ''].filter(Boolean).join(' · ');
       return `<span class="pill p-bad" title="${esc(tip)}">${esc(lab)}</span>`; } }
   // Numbers already presented in another RCD of this LO: shown first (delete the line, or correct its series).
-  if (ownId !== undefined) { const hits = presentedIn(m, ownId); if (hits.length) return `<span class="pill p-bad" title="${esc(`Already presented: ${presentedText(hits)}`)}">Already presented · ${esc(presentedText(hits))}</span>`; }
+  if (ownId !== undefined) { const hits = presentedEarlier(m, ownId); if (hits.length) return `<span class="pill p-bad" title="${esc(`Already presented: ${presentedText(hits)}`)}">Already presented · ${esc(presentedText(hits))}</span>`; }
   // Cash Ticket (Booklet No.): the collector's lines of that booklet in the collector's report (else in any report of hers).
   if (!m.from && formOfSer(m) === 'cashbn') {
     if (!m.bn) return '<span class="pill p-flag">Booklet No. not typed</span>';
