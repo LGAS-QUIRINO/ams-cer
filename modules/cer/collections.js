@@ -342,7 +342,9 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
     if (rs.length) {
       const encF = (fk) => new Set(ors.filter((x) => sameF(fk, x.form)).flatMap(serialsOf));
       fig.rangeN = rs.reduce((n, [a, z]) => n + z - a + 1, 0);
-      const miss = []; rs.forEach(([a, z], i) => { const mine = encF(rangeFormAt({ ...rec, officerId: o.id }, i)); if (z - a < 5000) for (let n = a; n <= z; n++) if (!mine.has(n)) miss.push([n, n]); });
+      // Numbers used at the last cash exam (beginning booklet, not encoded): presented then, not to encode.
+      const miss = []; rs.forEach(([a, z], i) => { const fk = rangeFormAt({ ...rec, officerId: o.id }, i), mine = encF(fk), pre = serBefore(f, o.id, a, z, fk).rs;
+        if (z - a < 5000) for (let n = a; n <= z; n++) if (!mine.has(n) && !pre.some(([p, q]) => n >= p && n <= q)) miss.push([n, n]); });
       fig.rangeIn = fig.rangeN - miss.length;
       if (miss.length) fig.issues.push(`${miss.length} OR${miss.length > 1 ? 's' : ''} of the range not yet encoded: ${rangesText(mergeRanges(miss))}.`);
     }
@@ -715,8 +717,10 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   const rRec = rMode ? { ...cur.rec, officerId: o.id } : null;
   const rMiss = rMode ? cur.rec.ranges.map(([a, z], i) => { const fk = rangeFormAt(rRec, i) || forms[0];
     const used = new Set(f.ors.filter((x) => x.officerId === o.id && sameF(fk, x.form)).flatMap(serialsOf));
-    const miss = []; if (z - a < 5000) for (let n = a; n <= z; n++) if (!used.has(n)) miss.push(n);
-    return { a, z, fk: forms.find((k) => sameF(k, fk)) || fk, miss, n: z - a + 1 }; }) : [];
+    // Used at the last cash exam (beginning booklet, not encoded): presented then; done, not to go.
+    const preRs = serBefore(f, o.id, a, z, fk).rs, isPre = (n) => preRs.some(([p, q]) => n >= p && n <= q);
+    const miss = []; if (z - a < 5000) for (let n = a; n <= z; n++) if (!used.has(n) && !isPre(n)) miss.push(n);
+    return { a, z, fk: forms.find((k) => sameF(k, fk)) || fk, miss, n: z - a + 1, pre: countRanges(preRs) }; }) : [];
   rMiss.forEach((r) => { if (!forms.includes(r.fk)) forms.push(r.fk); });
   const firstMiss = rMiss.find((r) => r.miss.length);
   const holdBk = (fk, n) => f.booklets.find((b) => b.officerId === o.id && b.form === fk && !b.noSerial && b.from <= n && n <= b.to);
@@ -725,7 +729,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
     Object.assign(LASTC, { form: firstMiss.fk, bookletId: b0 ? b0.id : '__none', serial: n, goMiss: false });
   }
   const rToGo = rMiss.reduce((t, r) => t + r.miss.length, 0), rDone = rMode && !rToGo;
-  const rProg = rMode ? `<div class="cd-rprog"><span>${rMiss.map((r) => `${esc(remFormName(r.fk))} · ${r.a}–${r.z}: <b>${r.n - r.miss.length} of ${r.n}</b>`).join(' &nbsp;·&nbsp; ')}</span>
+  const rProg = rMode ? `<div class="cd-rprog"><span>${rMiss.map((r) => `${esc(remFormName(r.fk))} · ${r.a}–${r.z}: <b>${r.n - r.miss.length - r.pre} of ${r.n}</b>${r.pre ? ` · ${r.pre} last cash exam` : ''}`).join(' &nbsp;·&nbsp; ')}</span>
       ${rToGo ? `<a href="#" class="cd-link" id="cd-gomiss" title="${esc(rMiss.filter((r) => r.miss.length).map((r) => `${remFormName(r.fk)}: ${rangesText(mergeRanges(r.miss.map((n) => [n, n])))}`).join('\n'))}"><b>${rToGo} to go</b> · next ${firstMiss.miss[0]}</a>` : '<b class="ok-t">All ORs of the range encoded</b>'}</div>` : '';
   // The form the line opens on: the one chosen last; else, for a report made from the LO's remittance lines, the form of
   // those lines (e.g. Cash Ticket (Booklet No.)); else the first form.
