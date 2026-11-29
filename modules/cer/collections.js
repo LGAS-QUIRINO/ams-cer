@@ -208,7 +208,7 @@ function seriesOf(f, o, exam, g, K, toLO, cbook) {
     const ins = f.ors.filter((x) => x.officerId === o.id && x.status !== 'cancelled' && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
     const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0));
     const prevBy = new Map(); ins.filter((x) => !curIds.has(x.id)).forEach((x) => { const k = x.reportId || ''; const g = prevBy.get(k) || { k, amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); prevBy.set(k, g); });
-    const prev = [...prevBy.values()].map((g) => { const rr = g.k && f.reports.find((r) => r.id === g.k); return { amt: g.amt, nums: rangesText(mergeRanges(g.rs)).replace(/ – /g, '–'), rep: rr ? repName(rr, rr.kind || K) : `not in this ${K}` }; });
+    const prev = [...prevBy.values()].map((g) => { const rr = g.k && f.reports.find((r) => r.id === g.k); return { amt: g.amt, nums: rangesText(mergeRanges(g.rs)).replace(/ – /g, '–'), rep: rr ? repName(rr, rr.kind || K) : `not in this ${K}`, rid: rr ? rr.id : '' }; });
     // Numbers already used at the last cash exam (beginning booklet), not encoded: presented then; valued for forms with money value.
     const sb = serBefore(f, o.id, a, z, fk);
     if (sb.rs.length) prev.unshift({ amt: sb.amt, nums: rangesText(sb.rs).replace(/ – /g, '–'), rep: `last cash exam${exam.lastExamDate ? ` (${fmtDate(exam.lastExamDate)})` : ''}`, before: true, noAmt: !sb.mv });
@@ -948,12 +948,17 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   const perSer = lgSer ? (cur.rec?.deposits || []).filter((d) => !d.fromLO && d.toLO && d.from) : [];
   const serTot = r2(sers.reduce((t, x) => t + x.tot, 0));
   const thisTot = r2(serTot - prevTot);
+  // An RCD named in Already presented: a link when it is in this officer's list; else who and when, and (auditor, admin) a
+  // way to remove it keeping its ORs (e.g. an RCD encoded by mistake that no list shows).
+  const presRep = (g) => { if (!g.rid) return esc(g.rep); if (fig.byId[g.rid]) return `<a href="#" class="cd-link" data-gorep="${esc(g.rid)}">${esc(g.rep)}</a>`;
+    const rr = f.reports.find((r) => r.id === g.rid), who = rr && rr.officerId !== o.id ? f.officers.find((x) => x.id === rr.officerId)?.name : '';
+    return `${esc(g.rep)} <span class="dim">(${esc([who ? `of ${who}` : 'not in this list', rr?.fund, rr?.date ? fmtDate(rr.date) : ''].filter(Boolean).join(' · '))})</span>${isAuditor(refs) ? ` <button class="btn sm" type="button" data-rmrcd="${esc(g.rid)}">Remove it, keep its ORs</button>` : ''}`; };
   // Already presented (another RCD, or the last cash exam): Per RCD (the series as written), Already presented, Should be; the ORs
   // encoded in this RCD against Should be; the remittance against Should be (painted below).
   const serBreak = lgSer ? `<div class="cd-serbd" id="cd-serbd" data-tot="${hasPrev ? shouldTot : serTot}" data-this="${hasPrev ? 1 : ''}" data-pres="${esc(prevTot > 0.004 || sers.some((x) => x.prev.length) ? presTxt : '')}" data-prestot="${prevTot}" data-cx="${esc(hasCx ? cxTxt : '')}" data-cxtot="${cxTot}" data-who="${esc(o.name)}" data-lo="${r2((cur.rec?.deposits || []).filter((d) => d.fromLO).reduce((t, d) => t + (+d.amount || 0), 0))}"><div class="cd-serbdh"><b>Series of the RCD</b> <span class="dim">(${hasPrev ? 'as written on the RCD; the remittance is one amount for the RCD' : 'collections encoded; the remittance is one amount for the RCD'})</span></div>
       ${hasPrev ? `<table class="af-reg cd-sertbl"><thead><tr><th scope="col">Series</th><th scope="col" class="r">Per RCD</th><th scope="col" class="r">Already presented</th>${hasCx ? '<th scope="col" class="r">Cancelled</th>' : ''}<th scope="col" class="r">Should be</th></tr></thead>
         <tbody>${sers.map((x) => `<tr><td class="mono">${esc(x.label)}</td><td class="r">${money(x.perRcd)}</td>
-          <td class="r">${x.prev.length ? `<b>${money(x.prevAmt)}</b>${x.prev.map((g) => `<small class="cd-prevn">${esc(g.nums)} · ${esc(g.rep)}${g.noAmt ? ' · not encoded' : ` · ${money(g.amt)}`}</small>`).join('')}` : '<span class="dim">—</span>'}</td>${hasCx ? `<td class="r">${x.cx.amt > 0.004 ? `<b>${money(x.cx.amt)}</b><small class="cd-prevn">${esc(x.cx.nums)}</small>` : '<span class="dim">—</span>'}</td>` : ''}<td class="r">${money(x.should)}</td></tr>`).join('')}</tbody>
+          <td class="r">${x.prev.length ? `<b>${money(x.prevAmt)}</b>${x.prev.map((g) => `<small class="cd-prevn">${esc(g.nums)} · ${presRep(g)}${g.noAmt ? ' · not encoded' : ` · ${money(g.amt)}`}</small>`).join('')}` : '<span class="dim">—</span>'}</td>${hasCx ? `<td class="r">${x.cx.amt > 0.004 ? `<b>${money(x.cx.amt)}</b><small class="cd-prevn">${esc(x.cx.nums)}</small>` : '<span class="dim">—</span>'}</td>` : ''}<td class="r">${money(x.should)}</td></tr>`).join('')}</tbody>
         <tfoot><tr class="cd-foot"><td>${sers.length} series</td><td class="r">${money(perTot)}</td><td class="r">${money(prevTot)}</td>${hasCx ? `<td class="r">${money(cxTot)}</td>` : ''}<td class="r">${money(shouldTot)}</td></tr></tfoot></table>
         <div style="margin-top:6px">${Math.abs(mineTot - shouldTot) < 0.005 ? `<span class="pill p-done">ORs encoded in this ${K} ₱${money(mineTot)} · agree with Should be</span>` : `<span class="pill p-flag">ORs encoded in this ${K} ₱${money(mineTot)}; should be ₱${money(shouldTot)}</span>`}</div>`
       : `<table class="af-reg"><tbody>${sers.map((x) => `<tr><td class="mono">${esc(x.label)}</td><td class="r">${money(x.tot)}</td></tr>`).join('')}</tbody>
@@ -1066,6 +1071,20 @@ function wireAll(c) {
   const { refs, f, audit, K, o, cur, curFund, selId, isLO, enc } = c;
   // A remittance recorded by the Liquidating Officer (wrong line): removed from the LO's records, from here (auditor, admin).
   // The collector's RCD made only from it (no OR, no other LO line) goes with it.
+  $$('[data-gorep]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); go({ r: a.dataset.gorep }); }; });
+  $$('[data-rmrcd]').forEach((b) => { b.onclick = async () => {
+    const rr = f.reports.find((r) => r.id === b.dataset.rmrcd); if (!rr) return;
+    const rk = rr.kind || K, ors = f.ors.filter((x) => x.reportId === rr.id), who = f.officers.find((x) => x.id === rr.officerId)?.name || '';
+    const ok = await modal({ title: `Remove ${repName(rr, rk)}?`, body: `<p style="margin:0">${esc(repName(rr, rk))}${who ? ` of <b>${esc(who)}</b>` : ''}${rr.date ? `, ${esc(fmtDate(rr.date))}` : ''}${rr.fund ? `, ${esc(rr.fund)}` : ''}. Its ${ors.length} OR${ors.length === 1 ? '' : 's'}${(rr.deposits || []).length ? ' and deposits' : ''} are kept: they become <b>Not yet in an ${esc(rk)}</b> and go into the ${esc(rk)} whose OR Range has them. Only for an encoding mistake.</p>`,
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Remove', cls: 'primary', value: true }] });
+    if (!ok) return;
+    for (const x of ors) await store.save('cer_ors', x.id, { ...strip(x), reportId: '' }, by(refs), { quiet: true });
+    const pid = pendId(rr.officerId, rk, rr.fund), p = f.reports.find((r) => r.id === pid);
+    const pbase = p ? strip(p) : { lguId: rr.lguId, officerId: rr.officerId, kind: rk, fund: rr.fund, pending: true, deposits: [], remittances: [] };
+    if ((rr.deposits || []).length || (rr.remittances || []).length) await store.save('cer_reports', pid, { ...pbase, pending: true, deposits: [...(pbase.deposits || []).filter((d) => !d.fromLO && !d.bankAuto), ...(rr.deposits || []).filter((d) => !d.fromLO && !d.bankAuto)], remittances: [...(pbase.remittances || []).filter((m) => !m.fromCol), ...(rr.remittances || []).filter((m) => !m.fromCol)] }, by(refs), { quiet: true });
+    await store.save('cer_reports', rr.id, strip(rr), by(refs), { deleted: true });
+    toast(`${repName(rr, rk)} removed; its ORs kept.`, 'ok');
+  }; });
   $$('.cd-lodel').forEach((b) => { b.onclick = async () => {
     const dels = JSON.parse(b.dataset.lodx || '[]'), hits = [];
     for (const [sid, date, amt, from] of dels) { const src = f.reports.find((r) => r.id === sid);
