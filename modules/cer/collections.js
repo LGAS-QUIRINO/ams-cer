@@ -577,6 +577,7 @@ export async function collectionsView(ctx) {
   const funds = fundsOf(f, audit.lguId);
   let fig = figuresOf(f, o, funds, audit.countDate, lgu, exam);
   // Records dated on or before a submitted report go into it (e.g. ORs encoded after the SCD was added).
+  SHELL_LINES = new Map(); f.reports.forEach((r) => (r.remittances || []).filter((m) => !m.fromCol && m.reportId).forEach((m) => { const l = SHELL_LINES.get(m.reportId) || []; l.push(m); SHELL_LINES.set(m.reportId, l); }));
   if (canEncode(refs) && misplaced(fig)) { await sweepChains(f, fig, refs); return collectionsView(ctx); }
   if (canEncode(refs) && !isBrgy(lgu) && await crossFundFix(f, refs, audit.lguId)) return collectionsView(ctx);
   const isLO = (exam.functions || []).includes('liquidating');
@@ -2182,7 +2183,8 @@ function placeIn(chain, date, serial, form = '') {
   if (!chain) return '';
   if (serial) {
     const hit = chain.figs.find((g) => hasRange(g) && inRec(g.rec, serial, form)); if (hit) return hit.id;
-    return date ? chain.figs.find((g) => !hasRange(g) && String(g.rec.date || '') >= date)?.id || '' : '';
+    // An RCD made from a Liquidating Officer's cash ticket line (no OR range) takes only cash tickets, never ORs by date.
+    return date ? chain.figs.find((g) => !hasRange(g) && !cashShell(g) && String(g.rec.date || '') >= date)?.id || '' : '';
   }
   return date ? chain.figs.find((g) => String(g.rec.date || '') >= date)?.id || '' : '';
 }
@@ -2215,7 +2217,12 @@ export function depsBeforeOrs(f, o, fig) {
   return out;
 }
 // ORs in a report with a range whose number is outside it (e.g. the range was corrected).
-const strays = (ch) => ch.figs.filter(hasRange).flatMap((g) => g.ors.filter((x) => !x.bnLine && !inRec(g.rec, x.serial, x.form)));
+// An RCD made from the LO's lines that are all Cash Ticket (Booklet No.): no OR range; only cash tickets belong in it.
+const cashShell = (g) => { const r = g.rec; if (!r || !r.madeFrom || hasRange(g)) return false;
+  const ls = SHELL_LINES.get(g.id) || []; return ls.length > 0 && ls.every((m) => formOfSer(m) === 'cashbn'); };
+let SHELL_LINES = new Map();   // collector RCD id → the LO's lines of it (set on loading Collections)
+// ORs in an RCD that are not of it: outside its OR range; in a cash ticket RCD made from the LO's lines, any OR with a number.
+const strays = (ch) => ch.figs.filter((g) => hasRange(g) || cashShell(g)).flatMap((g) => g.ors.filter((x) => !x.bnLine && (cashShell(g) || !inRec(g.rec, x.serial, x.form))));
 const byDate = (a, b) => String(a.date).localeCompare(String(b.date));
 // The report list: "Needs work first" (default) or "By report No.", kept on this device.
 const RSORT = { get v() { try { return localStorage.getItem('ams.rcdsort') || 'need'; } catch { return 'need'; } }, set v(x) { try { localStorage.setItem('ams.rcdsort', x); } catch { /* private window */ } } };
