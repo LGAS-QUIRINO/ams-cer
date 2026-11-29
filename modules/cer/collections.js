@@ -1355,6 +1355,9 @@ function wireAll(c) {
       f.reports.push({ id: nid, ...rec });
     }
     await syncShells(list);
+    // The collector's RCD made from these lines takes their date (the latest change wins; the collector's screen mirrors it).
+    for (const m of list) { const sh = m.reportId && f.reports.find((r) => r.id === m.reportId && r.madeFrom && r.madeFrom.officerId === o.id && !(r.bankCredit && r.bankCredit.on));
+      if (sh && m.date && sh.date !== m.date) { sh.date = m.date; await store.save('cer_reports', sh.id, { ...strip(sh), date: m.date }, by(refs), { quiet: true }); } }
     // A report made from these lines that no line uses any more (e.g. its No. corrected with Edit), still without ORs: removed.
     for (const id of new Set(was.map((m) => m.reportId).filter((x) => x && !list.some((m) => m.reportId === x)))) {
       const sh = f.reports.find((r) => r.id === id && r.madeFrom && r.madeFrom.officerId === o.id);
@@ -2571,6 +2574,10 @@ async function reportModal(c, K, g) {
   await oneHome(g.id);
   if (out.fund !== rec.fund) for (const x of g.ors) await store.save('cer_ors', x.id, { ...strip(x), fund: out.fund }, by(refs), { quiet: true });
   await store.save('cer_reports', g.id, { ...strip(rec), deposits: (rec.deposits || []).filter((d) => !d.fromLO && !d.bankAuto), remittances: (rec.remittances || []).filter((m) => !m.fromCol), ...out }, by(refs));
+  // An RCD made from the Liquidating Officer's lines: its date and the LO's lines of it are one date (the latest change wins).
+  if (rec.madeFrom && out.date && out.date !== rec.date)
+    for (const L of f.reports.filter((r) => (r.remittances || []).some((m) => !m.fromCol && m.reportId === g.id && m.date !== out.date)))
+      await store.save('cer_reports', L.id, { ...strip(L), remittances: L.remittances.map((m) => (!m.fromCol && m.reportId === g.id ? { ...m, date: out.date } : m)) }, by(refs), { quiet: true });
   toast(`${repName({ kind: K, ...out })} saved.`, 'ok');
 }
 async function deleteReport(c, K, g) {
