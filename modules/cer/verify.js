@@ -219,6 +219,18 @@ export async function verifyView(ctx) {
         if (cr.length) cr.filter((c) => !hit(+c.amount, c.date)).forEach((c) => add(`bkcr|${r.id}|${c.date}|${c.amount}`, 'Collections', `${nm}: bank credit of ${fmtDate(c.date)}, ₱${money(c.amount)}, not found in the bank statement.`, '#/cer/banks'));
         else if (r.date && amt > 0 && !hit(amt, r.date)) add(`bkcr|${r.id}`, 'Collections', `${nm}: no credit of that amount in the bank statement within 15 days of ${fmtDate(r.date)}.`, '#/cer/banks'); });
     } }
+  // Accountable forms transferred between officers within the period (Forms Register, Move this Booklet): information for
+  // both officers; a transfer for a reason other than the turnover of accountability is a point to check.
+  const trf = []; { const seen = new Set();
+    f.booklets.forEach((b) => (b.history || []).filter((h) => !h.copied && (h.action === 'transferred' || h.action === 'transferredOut') && h.fromId && h.date && (!from || h.date >= from) && h.date <= to).forEach((h) => {
+      const rng = h.rng || [b.from, b.to], k = `${h.date}|${h.fromId}|${h.officerId}|${rng.join('-')}`; if (seen.has(k)) return; seen.add(k);
+      if (h.fromId !== o.id && h.officerId !== o.id) return;
+      const nm = (id) => f.officers.find((x) => x.id === id)?.name || 'another officer', out = h.fromId === o.id, n = rng[1] - rng[0] + 1;
+      const why = h.reason === 'turnover' ? 'Turnover of accountability' : h.reason === 'other' ? `Other: ${h.why || ''}` : 'no reason recorded';
+      const t = `${FORM_SHORT[b.form] || b.form} ${rng[0] === rng[1] ? rng[0] : `${rng[0]}–${rng[1]}`} (${n} pc${n === 1 ? '' : 's'}) ${out ? `transferred to ${nm(h.officerId)}` : `received from ${nm(h.fromId)}`} on ${fmtDate(h.date)} · ${why}`;
+      trf.push(t);
+      if (h.reason !== 'turnover') add(`trf|${k}`, 'Accountable Forms', `${t}. Not a turnover of accountability: check the reason and the documents of the transfer.`, '#/cer/forms');
+    })); }
   // Booklets entered with irregular numbering (printing / binding error): listed so the booklet is checked physically.
   f.booklets.filter((b) => b.irregular && b.officerId === o.id && !b.noSerial).forEach((b) => add(`irr|${b.id}`, 'Accountable Forms',
     `${FORM_SHORT[b.form] || b.form} ${b.from}–${b.to} (${b.qty} pcs): irregular numbering (printing / binding error)${b.irregular.reason ? `. Reason: ${b.irregular.reason}` : ''}. Check the booklet physically.`, '#/cer/forms'));
@@ -314,6 +326,7 @@ export async function verifyView(ctx) {
     `Cash Advances: ${myAdv.length} check${myAdv.length === 1 ? '' : 's'} · ${myLiq.length} liquidation${myLiq.length === 1 ? '' : 's'}`];
   const complete = !!ver.complete;
   const chkInfo = checkUsage(f, o, exam, from, to, advs.filter((a) => a.officerId === o.id));
+  const trfHtml = trf.length ? `<div class="vf-info"><b>Accountable forms transferred</b> <span class="dim">(information)</span><ul>${trf.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>` : '';
   const chkHtml = chkInfo.length ? `<div class="vf-info"><b>Checks used</b> <span class="dim">(information only, until Checks Issued is built)</span><ul>${chkInfo.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>` : '';
   const dec = (k) => ver.decisions?.[k] || { decision: 'To decide', remarks: '' };
   const decided = findings.filter((x) => dec(x.key).decision !== 'To decide').length;
@@ -447,7 +460,7 @@ export async function verifyView(ctx) {
       <div class="cd-body">${complete ? summaryHtml : progressHtml}</div></section>
     <section class="panel" id="vf-pane-det" role="tabpanel" ${TAB === 'det' ? '' : 'hidden'}><div class="cc-head"><span class="cd-num">2</span><h2>Findings in Detail</h2><span class="cd-sub">decide each row</span>
       ${complete ? `<label class="sr-only" for="vf-show">Show</label><select class="input af-sm" id="vf-show" style="width:auto;margin-left:auto"><option value="" ${!show ? 'selected' : ''}>All findings (${findings.length})</option><option value="todo" ${show === 'todo' ? 'selected' : ''}>To decide (${findings.length - decided})</option><option value="aom" ${show === 'aom' ? 'selected' : ''}>For AOM</option></select>${auditor && !dis ? '<button class="btn sm" type="button" id="vf-allnoted" style="margin-left:8px" title="Every finding shown that is still To decide becomes Noted; For AOM and Not a finding stay">All to decide → Noted</button>' : ''}` : ''}</div>
-      <div class="cd-body">${chkHtml}${complete ? `${detailHtml}<p class="af-note">Nothing is concluded by the app; the auditor decides each finding (click again to undo). Untick Encoding complete to go back to encoding.</p>` : progressHtml}</div></section>
+      <div class="cd-body">${trfHtml}${chkHtml}${complete ? `${detailHtml}<p class="af-note">Nothing is concluded by the app; the auditor decides each finding (click again to undo). Untick Encoding complete to go back to encoding.</p>` : progressHtml}</div></section>
     <div id="vf-pane-soa" role="tabpanel" ${TAB === 'soa' ? '' : 'hidden'}>
     <section class="panel" aria-labelledby="vf-h1"><div class="cc-head"><span class="cd-num">3</span><h2 id="vf-h1">Statement of Accountability</h2><span class="cd-sub">GF 74-A, part D · computed</span>
       <div class="seg" role="group" aria-label="View" style="margin-left:auto"><a href="#" data-view="sum" class="${UI.view === 'sum' ? 'on' : ''}" aria-pressed="${UI.view === 'sum'}">Summary</a><a href="#" data-view="month" class="${UI.view === 'month' ? 'on' : ''}" aria-pressed="${UI.view === 'month'}">By Month (Annex C / D)</a></div></div>

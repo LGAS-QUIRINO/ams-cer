@@ -929,13 +929,20 @@ async function setPcsModal(refs, f, lguId) {
 const ACTION = { received: 'Received by the custodian', issued: 'Issued', transferred: 'Transferred', returned: 'Returned to the custodian', lost: 'Reported lost / destroyed',
   starting: 'Starting inventory', logbook: 'Encoded from the barangay logbook', matched: 'Receipt by the custodian matched',
   imported: 'Imported from Excel · issued', exhausted: 'Exhausted (per logbook)',
-  direct: 'Received directly by the accountable officer', matcheddirect: 'Direct receipt by the accountable officer matched', corrected: 'Corrected' };
+  direct: 'Received directly by the accountable officer', matcheddirect: 'Direct receipt by the accountable officer matched', corrected: 'Corrected', transferredOut: 'Transferred out (unused part)' };
 function historyHtml(refs, f, b) {
   const name = (id) => f.officers.find((o) => o.id === id)?.name || '';
   return `<ol class="af-hist">${(b.history || []).map((h) => `<li><b>${esc(ACTION[h.action] || h.action)}${h.officerId ? ' · ' + esc(name(h.officerId)) : ''}</b>
       <small>${esc(fmtDate(h.date))}${h.note ? ' · ' + esc(h.note) : ''}${h.by ? ' · by ' + esc(refs.users.find((u) => u.data.email === h.by)?.data.name || h.by) : ''}</small></li>`).join('')}
     ${usedOf(b) && !b.exhaustedDate ? `<li><b>${usedOf(b)} used · unused ${rt(b, rawUnused(b)) || 'none'}</b><small>${b.unusedAtStart || b.usedBefore ? 'as of the last cash exam, from the issuance record' : 'from Collections &amp; Deposits'}</small></li>` : ''}
 </ol>`;
+}
+// What a transfer moves: the whole booklet when nothing is used (or no serial numbers); else the unused numbers at its end
+// (the used part, and any skipped numbers before the last used one, stay with the outgoing officer). none: nothing unused at the end.
+function transferPart(b) {
+  if (b.noSerial || usedOf(b) === 0) return { whole: true };
+  const un = rawUnused(b), tail = un.find(([, z]) => z === b.to);
+  return tail ? { a: tail[0], z: b.to } : { none: true };
 }
 async function bookletModal(ctx, f, b, offs) {
   const { refs } = ctx;
@@ -953,9 +960,17 @@ async function bookletModal(ctx, f, b, offs) {
           <div class="field" id="m-offbox"><label for="m-off">To Officer</label><select class="input" id="m-off"><option value="">— Choose the officer —</option>${offOpts(b.officerId)}</select></div>
           <div class="field"><label for="m-date">Date</label><input class="input" type="date" id="m-date" value="${today()}"></div>
           <div class="field" id="m-notebox"><label for="m-note">Note (optional)</label><input class="input" id="m-note"></div>
-        </div>` : ''}`,
+          <div class="field" id="m-whybox"><label for="m-why">Reason for the transfer</label><select class="input" id="m-why"><option value="">— Choose the reason —</option><option value="turnover">Turnover of accountability (resigned, retired, relieved, reassigned)</option><option value="other">Other</option></select></div>
+          <div class="field" id="m-whytbox"><label for="m-whyt">Explain the reason</label><input class="input" id="m-whyt"></div>
+        </div>
+        <p class="af-note" id="m-split" hidden></p>` : ''}`,
     onOpen: (bg) => {
-      const act = $('#m-act', bg); if (!act) return; const sync = () => { $('#m-offbox', bg).hidden = !['issue', 'transfer'].includes(act.value); }; act.onchange = sync; sync(); },
+      const act = $('#m-act', bg); if (!act) return;
+      const sync = () => { const tr = act.value === 'transfer'; $('#m-offbox', bg).hidden = !['issue', 'transfer'].includes(act.value); $('#m-whybox', bg).hidden = !tr; $('#m-whytbox', bg).hidden = !tr || $('#m-why', bg).value !== 'other';
+        const sp = $('#m-split', bg), t = tr ? transferPart(b) : null, to = f.officers.find((o) => o.id === $('#m-off', bg).value)?.name || 'the new officer', fr = f.officers.find((o) => o.id === b.officerId)?.name || 'the officer';
+        sp.hidden = !t; if (t) sp.innerHTML = t.none ? '<b class="warn-t">No unused numbers at the end of this booklet to transfer.</b>' : t.whole ? `The whole booklet goes to <b>${esc(to)}</b>.`
+          : `Only the unused <b>${t.a}–${t.z}</b> (${t.z - t.a + 1} pcs) goes to <b>${esc(to)}</b>; <b>${b.from}–${t.a - 1}</b> stays with <b>${esc(fr)}</b>.`; };
+      act.onchange = sync; $('#m-why', bg).onchange = sync; $('#m-off', bg).onchange = sync; sync(); },
     buttons: [
       ...(isAuditor(refs) ? [{ label: 'Delete', cls: 'danger', value: 'del', check: () => { const why = whyNoDelete(f, b); if (why) toast(why, 'bad'); return !why; } }] : []),
       ...(enc ? [{ label: 'Edit', value: 'edit' }] : []),
@@ -963,16 +978,37 @@ async function bookletModal(ctx, f, b, offs) {
       const act = $('#m-act', bg).value, off = $('#m-off', bg).value, date = $('#m-date', bg).value;
       if (['issue', 'transfer'].includes(act) && !off) { toast('Choose the officer.', 'bad'); return false; }
       if (!date) { toast('Enter the date.', 'bad'); return false; }
-      bookletModal.pending = { act, off, date, note: $('#m-note', bg).value.trim() };
+      const why = act === 'transfer' ? $('#m-why', bg).value : '', whyt = $('#m-whyt', bg).value.trim();
+      if (act === 'transfer' && !why) { toast('Choose the reason for the transfer.', 'bad'); return false; }
+      if (act === 'transfer' && why === 'other' && !whyt) { toast('Explain the reason for the transfer.', 'bad'); return false; }
+      if (act === 'transfer' && transferPart(b).none) { toast('No unused numbers at the end of this booklet to transfer.', 'bad'); return false; }
+      bookletModal.pending = { act, off, date, note: $('#m-note', bg).value.trim(), why, whyt };
       return true;
     } }] : [{ label: 'Close', cls: 'primary', value: null }])] });
   if (v === 'edit') return editBooklet(ctx, f, b, offs);
   if (v === 'del') return deleteBooklet(refs, f, b);
   if (v !== 'save') return;
-  const { act, off, date, note } = bookletModal.pending;
+  const { act, off, date, note, why, whyt } = bookletModal.pending;
   const next = { ...strip(b), history: [...(b.history || [])] };
   if (act === 'issue') Object.assign(next, { status: 'issued', officerId: off, issuedDate: date }), next.history.push(hist(refs, 'issued', date, { officerId: off, note }));
-  if (act === 'transfer') Object.assign(next, { officerId: off, issuedDate: date }), next.history.push(hist(refs, 'transferred', date, { officerId: off, note: `From ${f.officers.find((o) => o.id === b.officerId)?.name || 'previous officer'}${note ? '. ' + note : ''}` }));
+  if (act === 'transfer') {
+    const t = transferPart(b), frName = f.officers.find((o) => o.id === b.officerId)?.name || 'previous officer', toName = f.officers.find((o) => o.id === off)?.name || 'the new officer';
+    const rTxt = why === 'turnover' ? 'Turnover of accountability' : `Other: ${whyt}`, ev = { reason: why, ...(why === 'other' ? { why: whyt } : {}), fromId: b.officerId };
+    if (t.whole) {
+      Object.assign(next, { officerId: off, issuedDate: date });
+      next.history.push(hist(refs, 'transferred', date, { officerId: off, ...ev, rng: [b.from, b.to], note: `From ${frName} · ${rTxt}${note ? '. ' + note : ''}` }));
+    } else {
+      // Partly used: the unused part at the end becomes a booklet of the new officer (its history so far copied, so the
+      // holder on earlier dates stays right); the used part stays with the outgoing officer.
+      const keep = (r) => (Array.isArray(r) ? r.map(([x, y]) => [x, Math.min(y, t.a - 1)]).filter(([x, y]) => x <= y) : r);
+      Object.assign(next, { to: t.a - 1, qty: t.a - b.from, ...(Array.isArray(b.unusedAtStart) ? { unusedAtStart: keep(b.unusedAtStart) } : {}) });
+      next.history.push(hist(refs, 'transferredOut', date, { officerId: off, ...ev, rng: [t.a, t.z], note: `${t.a}–${t.z} (${t.z - t.a + 1} pcs) to ${toName} · ${rTxt}${note ? '. ' + note : ''}` }));
+      const { history: h0, unusedAtStart, usedBefore, issuedAsOf, beginAs, beginDate, exhaustedDate, irregular, ...base } = strip(b);
+      const nb = { ...base, from: t.a, to: t.z, qty: t.z - t.a + 1, status: 'issued', officerId: off, issuedDate: date, splitFrom: b.id,
+        history: [...(b.history || []).map((h) => ({ ...h, copied: true })), hist(refs, 'transferred', date, { officerId: off, ...ev, rng: [t.a, t.z], note: `From ${frName} (unused part of ${b.from}–${b.to}) · ${rTxt}${note ? '. ' + note : ''}` })] };
+      await store.save('cer_booklets', newId('cerb'), nb, by(refs));
+    }
+  }
   if (act === 'return') Object.assign(next, { status: 'stock', officerId: '', issuedDate: '' }), next.history.push(hist(refs, 'returned', date, { officerId: b.officerId, note }));
   if (act === 'lost') Object.assign(next, { status: 'lost' }), next.history.push(hist(refs, 'lost', date, { officerId: b.officerId, note }));
   await store.save('cer_booklets', b.id, next, by(refs));
