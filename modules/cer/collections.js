@@ -374,8 +374,11 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
       const ins = ors.filter((x) => x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
       const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0)), ctc = r2(ins.filter((x) => isCtc(x.form)).reduce((n, x) => n + rawAmt(x), 0)), beg = r2(ins.filter((x) => x.beg).reduce((n, x) => n + rawAmt(x), 0));
       const mineBk = f.booklets.filter((b) => b.officerId === o.id && !b.noSerial && b.from <= z && b.to >= a);
-      const miss = []; for (let n = a; n <= z; n++) if (mineBk.some((b) => b.from <= n && n <= b.to && !(encoded[b.form] && encoded[b.form].has(n)))) miss.push([n, n]);
-      const info = { a, z, tot, ctc, af: r2(tot - ctc), beg, miss: mergeRanges(miss), ok: Math.abs(tot - (+d.amount || 0)) <= 0.004 };
+      // Numbers used at the last cash exam (beginning booklet, not encoded): presented then; not "not encoded"; their value
+      // (forms with money value) is part of the series as remitted (shown as already presented).
+      const sb = serBefore(f, o.id, a, z, d.form || mineBk[0]?.form || ''), isPre = (n) => sb.rs.some(([p, q]) => n >= p && n <= q);
+      const miss = []; for (let n = a; n <= z; n++) if (!isPre(n) && mineBk.some((b) => b.from <= n && n <= b.to && !(encoded[b.form] && encoded[b.form].has(n)))) miss.push([n, n]);
+      const info = { a, z, tot, ctc, af: r2(tot - ctc), beg, pre: sb.amt, miss: mergeRanges(miss), ok: Math.abs(r2(tot + sb.amt) - (+d.amount || 0)) <= 0.004 };
       fig.serOf.set(d, info);
       if (!info.ok && (tot > 0.004 || miss.length) && !(rec.madeFrom && !list.length)) fig.issues.push(`Series ${a}–${z}: ₱${money(d.amount)} ${d.toLO ? 'remitted' : 'deposited'} on ${fmtDate(d.date)}; ORs encoded in it ₱${money(tot)}${beg ? ` (₱${money(beg)} of them dated before the last cash exam)` : ''}${miss.length ? `; not encoded: ${rangesText(info.miss)}` : ''}.`);
     });
@@ -962,8 +965,8 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
           if (diff > 0 && hasPrev) items.push(item(prevTot, 'ORs already presented', prevAll.map((g) => `${esc(`${g.fk ? remFormName(g.fk) + ' ' : ''}${g.nums}`)} in ${esc(g.rep)}`)));
           let shown = diff > 0 && hasPrev ? prevTot : 0;
           if (serL.length) [...(cur.serOf || new Map()).entries()].filter(([, i]) => !i.ok && (i.tot > 0.004 || i.miss.length)).forEach(([d, i]) => {
-            const am = +d.amount || 0, df = r2(am - i.tot); shown = r2(shown + df);
-            items.push(item(df, `Series ${i.a}–${i.z}`, [`${d.toLO ? 'Remitted' : 'Deposited'} ₱${money(am)}, but encoded ${df > 0 ? 'only ' : ''}₱${money(i.tot)}${i.beg ? ` (₱${money(i.beg)} of them dated before the last cash exam)` : ''}`,
+            const am = +d.amount || 0, df = r2(am - i.tot - (i.pre || 0)); shown = r2(shown + df);
+            items.push(item(df, `Series ${i.a}–${i.z}`, [`${d.toLO ? 'Remitted' : 'Deposited'} ₱${money(am)}, but encoded ${df > 0 ? 'only ' : ''}₱${money(i.tot)}${i.pre ? ` (and ₱${money(i.pre)} used at the last cash exam)` : ''}${i.beg ? ` (₱${money(i.beg)} of them dated before the last cash exam)` : ''}`,
               i.miss.length ? `Not yet encoded: <b>${esc(rangesText(i.miss))} (${countRanges(i.miss)} OR${countRanges(i.miss) === 1 ? '' : 's'})</b>` : '']));
           });
           const rest = r2(diff - shown); if (Math.abs(rest) > 0.004) items.push(item(rest, 'Other difference', []));
