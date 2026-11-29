@@ -387,8 +387,10 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
       // (forms with money value) is part of the series as remitted (shown as already presented).
       const sb = serBefore(f, o.id, a, z, d.form || mineBk[0]?.form || ''), isPre = (n) => sb.rs.some(([p, q]) => n >= p && n <= q);
       const miss = []; for (let n = a; n <= z; n++) if (!isPre(n) && mineBk.some((b) => b.from <= n && n <= b.to && !(encoded[b.form] && encoded[b.form].has(n)))) miss.push([n, n]);
-      const sc = serCancelled(f, o.id, a, z, d.form || mineBk[0]?.form || '');
-      const info = { a, z, tot, ctc, af: r2(tot - ctc), beg, pre: sb.amt, cx: sc.amt, miss: mergeRanges(miss), ok: Math.abs(r2(tot + sb.amt + sc.amt) - (+d.amount || 0)) <= 0.004 };
+      // Cancelled pieces (forms with money value): counted only when the amount includes them (it does not match without).
+      const sc = serCancelled(f, o.id, a, z, d.form || mineBk[0]?.form || ''), am0 = +d.amount || 0, okW = Math.abs(r2(tot + sb.amt) - am0) <= 0.004;
+      const cxIn = !okW && sc.amt > 0.004 && Math.abs(r2(tot + sb.amt + sc.amt) - am0) <= 0.004;
+      const info = { a, z, tot, ctc, af: r2(tot - ctc), beg, pre: sb.amt, cx: cxIn ? sc.amt : 0, miss: mergeRanges(miss), ok: okW || cxIn };
       fig.serOf.set(d, info);
       if (!info.ok && (tot > 0.004 || miss.length) && !(rec.madeFrom && !list.length)) fig.issues.push(`Series ${a}–${z}: ₱${money(d.amount)} ${d.toLO ? 'remitted' : 'deposited'} on ${fmtDate(d.date)}; ORs encoded in it ₱${money(tot)}${beg ? ` (₱${money(beg)} of them dated before the last cash exam)` : ''}${miss.length ? `; not encoded: ${rangesText(info.miss)}` : ''}.`);
     });
@@ -878,10 +880,15 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
     // Numbers already used at the last cash exam (beginning booklet), not encoded: presented then; valued for forms with money value.
     const sb = serBefore(f, o.id, a, z, fk);
     if (sb.rs.length) prev.unshift({ amt: sb.amt, nums: rangesText(sb.rs).replace(/ – /g, '–'), rep: `last cash exam${exam.lastExamDate ? ` (${fmtDate(exam.lastExamDate)})` : ''}`, before: true, noAmt: !sb.mv });
-    const prevAmt = r2(prev.reduce((n, g) => n + g.amt, 0)), perRcd = sb.mv && sb.perRcd > 0 ? sb.perRcd : tot;
-    // Cancelled pieces of this RCD (forms with money value): counted in the RCD at the denomination, no collection.
-    const sc = serCancelled(f, o.id, a, z, fk, (x) => curIds.has(x.id)), cx = { amt: sc.amt, nums: sc.rs.length ? rangesText(sc.rs).replace(/ – /g, '–') : '' };
-    return { i, a, z, fk, tot, perRcd, cx, should: r2(perRcd - prevAmt - sc.amt), mine: r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0)), prev, prevAmt, label: `${fk ? remFormName(fk) + ' · ' : ''}${a === z ? a : `${a}–${z}`}` }; }) : [];
+    // Per RCD: the amount on the LO's line for this series, else (forms with money value) pieces × denomination, else the ORs.
+    const loAmt = (cur.rec?.deposits || []).filter((d) => d.fromLO && +d.from === a && +(d.to || d.from) === z).reduce((n, d) => n + (+d.amount || 0), 0);
+    const prevAmt = r2(prev.reduce((n, g) => n + g.amt, 0)), perRcd = loAmt > 0.004 ? r2(loAmt) : sb.mv && sb.perRcd > 0 ? sb.perRcd : tot;
+    const mineX = r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0));
+    // Cancelled pieces of this RCD (forms with money value): counted only when Per RCD includes them (no match without).
+    const sc0 = serCancelled(f, o.id, a, z, fk, (x) => curIds.has(x.id));
+    const cxIn = sc0.amt > 0.004 && Math.abs(r2(perRcd - prevAmt - mineX)) > 0.004 && Math.abs(r2(perRcd - prevAmt - mineX - sc0.amt)) <= 0.004;
+    const cx = { amt: cxIn ? sc0.amt : 0, nums: cxIn && sc0.rs.length ? rangesText(sc0.rs).replace(/ – /g, '–') : '' };
+    return { i, a, z, fk, tot, perRcd, cx, should: r2(perRcd - prevAmt - cx.amt), mine: r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0)), prev, prevAmt, label: `${fk ? remFormName(fk) + ' · ' : ''}${a === z ? a : `${a}–${z}`}` }; }) : [];
   const prevTot = r2(sers.reduce((t, x) => t + x.prevAmt, 0)), cxTot = r2(sers.reduce((t, x) => t + x.cx.amt, 0)), hasCx = cxTot > 0.004, hasPrev = sers.some((x) => x.prev.length) || hasCx;
   const perTot = r2(sers.reduce((t, x) => t + x.perRcd, 0)), shouldTot = r2(sers.reduce((t, x) => t + x.should, 0)), mineTot = r2(sers.reduce((t, x) => t + x.mine, 0));
   const presTxt = JSON.stringify(sers.flatMap((x) => x.prev.map((g) => `${x.fk ? remFormName(x.fk) + ' ' : ''}${g.nums} · ${g.rep} · ${g.noAmt ? 'not encoded' : '₱' + money(g.amt)}`)));
@@ -1998,8 +2005,12 @@ export function presentedAll(f, m, ownId) {
     by.forEach((rs0, rid) => { const rr = f.reports.find((r) => r.id === rid), rs = mergeRanges(rs0); parts.push({ rs, where: rr ? repName(rr, rr.kind || 'RCD') : 'another report', amt: amtIn(rs) }); taken = taken.concat(rs); });
   }
   // Cancelled pieces of it (forms with money value), not already counted above: in the RCD at the denomination, no collection.
-  const sc = serCancelled(f, m.collectorId, a, z, fk, (x) => !taken.some(([p, q]) => +x.serial >= p && maxSer(x) <= q));
-  const cxPart = sc.rs.length ? { rs: sc.rs, where: 'cancelled', amt: sc.amt, cx: true } : null;
+  const notTaken = (x) => !taken.some(([p, q]) => +x.serial >= p && maxSer(x) <= q);
+  const sc = serCancelled(f, m.collectorId, a, z, fk, notTaken);
+  // Counted only when the line's amount includes them: it does not match without them, and matches with them.
+  const pAmt = r2(parts.reduce((n, p) => n + (p.amt || 0), 0)), encX = r2(ors.filter((x) => notTaken(x)).reduce((n, x) => n + rawAmt(x), 0)), am = +m.amount || 0;
+  const cxIn = sc.amt > 0.004 && Math.abs(r2(am - pAmt - encX)) > 0.004 && Math.abs(r2(am - pAmt - encX - sc.amt)) <= 0.004;
+  const cxPart = cxIn ? { rs: sc.rs, where: 'cancelled', amt: sc.amt, cx: true } : null;
   if (!parts.length && !cxPart) return null;
   parts.sort((x, y) => x.rs[0][0] - y.rs[0][0]);
   const amt = r2(parts.reduce((n, p) => n + (p.amt || 0), 0)), cxAmt = cxPart ? cxPart.amt : 0;
