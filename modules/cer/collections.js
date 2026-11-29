@@ -195,6 +195,36 @@ function serCancelled(f, officerId, a, z, fk, keep = () => true) {
     amt += (maxSer(x) - +x.serial + 1) * (b ? faceOfBk(b) : faceOfBk({ form: remForm(fk) })); });
   return { rs: mergeRanges(xs.map((x) => [+x.serial, maxSer(x)])), amt: r2(amt) };
 }
+// The series of a collector's RCD remitted to the LO: per series Per RCD, Already presented, Cancelled, Should be.
+function seriesOf(f, o, exam, g, K, toLO, cbook) {
+  const loSer = (g.rec?.deposits || []).filter((d) => d.fromLO && d.from).map((d) => [+d.from, +(d.to || d.from), d.form || bkFormAt(+d.from, o.id)]);
+  const lgSer = toLO && !g.pending && (hasRange(g) || loSer.length > 0) && !cbook;
+  const serRec = lgSer ? { ...g.rec, officerId: o.id } : null;
+
+  const serSrc = loSer.length ? [...new Map(loSer.map((x) => [`${x[0]}|${x[1]}`, x])).values()].sort((x, y) => x[0] - y[0]) : (lgSer && hasRange(g) ? g.rec.ranges.map(([a, z], i) => [a, z, rangeFormAt(serRec, i)]) : []);
+  // Each series: its whole total, and the part of ORs already presented in another report (by report, with their numbers).
+  const curIds = new Set((g.ors || []).map((x) => x.id));
+  const sers = lgSer ? serSrc.map(([a, z, fk0], i) => { const fk = fk0;
+    const ins = f.ors.filter((x) => x.officerId === o.id && x.status !== 'cancelled' && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
+    const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0));
+    const prevBy = new Map(); ins.filter((x) => !curIds.has(x.id)).forEach((x) => { const k = x.reportId || ''; const g = prevBy.get(k) || { k, amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); prevBy.set(k, g); });
+    const prev = [...prevBy.values()].map((g) => { const rr = g.k && f.reports.find((r) => r.id === g.k); return { amt: g.amt, nums: rangesText(mergeRanges(g.rs)).replace(/ – /g, '–'), rep: rr ? repName(rr, rr.kind || K) : `not in this ${K}` }; });
+    // Numbers already used at the last cash exam (beginning booklet), not encoded: presented then; valued for forms with money value.
+    const sb = serBefore(f, o.id, a, z, fk);
+    if (sb.rs.length) prev.unshift({ amt: sb.amt, nums: rangesText(sb.rs).replace(/ – /g, '–'), rep: `last cash exam${exam.lastExamDate ? ` (${fmtDate(exam.lastExamDate)})` : ''}`, before: true, noAmt: !sb.mv });
+    // Per RCD: the amount on the LO's line for this series, else (forms with money value) pieces × denomination, else the ORs.
+    const loAmt = (g.rec?.deposits || []).filter((d) => d.fromLO && +d.from === a && +(d.to || d.from) === z).reduce((n, d) => n + (+d.amount || 0), 0);
+    const prevAmt = r2(prev.reduce((n, g) => n + g.amt, 0)), perRcd = loAmt > 0.004 ? r2(loAmt) : sb.mv && sb.perRcd > 0 ? sb.perRcd : tot;
+    const mineX = r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0));
+    // Cancelled pieces of this RCD (forms with money value): counted only when Per RCD includes them (no match without).
+    const sc0 = serCancelled(f, o.id, a, z, fk, (x) => curIds.has(x.id));
+    const cxIn = sc0.amt > 0.004 && Math.abs(r2(perRcd - prevAmt - mineX)) > 0.004 && Math.abs(r2(perRcd - prevAmt - mineX - sc0.amt)) <= 0.004;
+    const cx = { amt: cxIn ? sc0.amt : 0, nums: cxIn && sc0.rs.length ? rangesText(sc0.rs).replace(/ – /g, '–') : '' };
+    return { i, a, z, fk, tot, perRcd, cx, should: r2(perRcd - prevAmt - cx.amt), mine: r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0)), prev, prevAmt, label: `${fk ? remFormName(fk) + ' · ' : ''}${a === z ? a : `${a}–${z}`}` }; }) : [];
+  const prevTot = r2(sers.reduce((t, x) => t + x.prevAmt, 0)), cxTot = r2(sers.reduce((t, x) => t + x.cx.amt, 0)), hasCx = cxTot > 0.004, hasPrev = sers.some((x) => x.prev.length) || hasCx;
+  const perTot = r2(sers.reduce((t, x) => t + x.perRcd, 0)), shouldTot = r2(sers.reduce((t, x) => t + x.should, 0)), mineTot = r2(sers.reduce((t, x) => t + x.mine, 0));
+  return { loSer, lgSer, serRec, serSrc, sers, prevTot, cxTot, hasCx, hasPrev, perTot, shouldTot, mineTot };
+}
 // Cancelled ORs of a series of a form without money value with no amount typed: a hint when the series does not match.
 function cxHint(f, officerId, a, z, fk) {
   if (MV_FORMS.includes(remForm(fk))) return '';
@@ -698,6 +728,13 @@ export async function collectionsView(ctx) {
     const byRep = new Map(); rems.filter((m) => !m.from && m.reportId && formOfSer(m) !== 'cashbn').forEach((m) => byRep.set(m.reportId, r2((byRep.get(m.reportId) || 0) + (+m.amount || 0))));
     return [...byRep.entries()].some(([id, amt]) => { const rr = f.reports.find((r) => r.id === id); return rr && Math.abs(quickColl(f, rr) - amt) > 0.004; });
   };
+  // Overstated: the RCD reports more than it should (pieces already presented, or cancelled ones counted). A finding, not
+  // work to do: a red tag beside the RCD No., the details on hover; the list order does not change.
+  const ovTag = (g) => { if (g.pending || isRem) return ''; const R = seriesOf(f, o, exam, g, K, !!exam.remitToLO, exam.records === 'cashbook'); if (!R.lgSer) return '';
+    const ov = r2(R.perTot - R.shouldTot); if (ov <= 0.004) return '';
+    const fl = (x) => (x.fk ? remFormName(x.fk) + ' ' : ''), pr = R.sers.flatMap((x) => x.prev.map((p) => `· ${fl(x)}${p.nums} · ${p.rep} · ${p.noAmt ? 'not encoded' : '₱' + money(p.amt)}`)), cx = R.sers.filter((x) => x.cx.amt > 0.004).map((x) => `· ${fl(x)}${x.cx.nums} · ₱${money(x.cx.amt)}`);
+    const tip = [...(pr.length ? [`₱${money(R.prevTot)} already presented:`, ...pr] : []), ...(cx.length ? [`₱${money(R.cxTot)} cancelled (no collection):`, ...cx] : []), `Reports ₱${money(R.perTot)} · should be ₱${money(R.shouldTot)}`].join('\n');
+    return ` <span class="pill p-bad" title="${esc(tip)}">Overstated ₱${money(ov)}</span>`; };
   const needsWork = (g) => g.issues.some((x) => x.startsWith('Series ') || x.startsWith(NIB)) || (g.rec.madeFrom && !g.nOrs) || (hasRange(g) && g.rangeIn < g.rangeN) || loChk(g);
   // The fund worked on: only its reports; the officer's other funds are named (with their counts) so nothing looks missing.
   const otherF = WF ? [...new Set(realFigs.map((g) => g.rec.fund || '').filter((x) => x && x !== WF))].map((x) => ({ x, n: realFigs.filter((g) => g.rec.fund === x).length })) : [];
@@ -719,7 +756,7 @@ export async function collectionsView(ctx) {
   const covOf = (g) => coveredOf(f, refs, g.rec);
   const fundBox = WF ? `<span class="pill p-part">Working on: ${esc(WF)}</span>${otherF.map((g) => ` <a href="#" class="cd-link" data-wfund="${esc(g.x)}">${esc(g.x)} · ${g.n} ${K}${g.n === 1 ? '' : 's'}</a>`).join(' ·')} <a href="#" class="cd-link" data-wfund="">All funds</a>` : '';
   const sumTable = (pick) => realFigs.length ? `${loOnly ? (fundBox ? `<div class="cd-sortrow">${fundBox}</div>` : '') : `<div class="cd-sortrow"><label for="cd-rsort">Show</label><select class="input af-sm" id="cd-rsort"><option value="need" ${RSORT.v === 'need' ? 'selected' : ''}>Needs work first</option><option value="no" ${RSORT.v !== 'need' ? 'selected' : ''}>By ${KS0} No.</option></select>${fundBox ? `<span class="cd-sortsep"></span>${fundBox}` : ''}</div>`}<div class="af-tbl cd-scroll10 cd-sumbox"><table class="af-reg cd-sumtbl"><thead><tr><th scope="col">${KS0}</th><th scope="col">Fund</th><th scope="col">Date</th><th scope="col">Period</th><th scope="col">${pureLO ? 'Covered SCR / RCD' : 'OR Range'}</th><th scope="col" class="r">${pureLO ? 'Reports' : 'ORs'}</th><th scope="col" class="r">Collections</th><th scope="col" class="r">${isRem ? 'Remitted' : 'Deposited'}</th><th scope="col" class="r">${isRem ? 'Unremitted' : 'Undeposited'}</th>${pick && enc ? '<th scope="col"></th>' : ''}</tr></thead>
-      <tbody>${realFigs.map((g) => `<tr ${pick ? `data-pick="${esc(g.id)}" tabindex="0"` : ''} class="${g.id === selId ? 'cd-on' : ''}"><td><b>${esc(repName({ ...g.rec, sameDay: false, dupe: 0 }, g.kind))}</b>${loChk(g) ? ' <span class="cd-lowarn" title="Needs checking" aria-label="Needs checking">⚠</span>' : ''}${g.rec.bankCredit?.on ? ' <span class="pill p-part" title="Collections credited to bank: counted as deposited on their dates">Credited to bank</span>' : ''}${chkPill(g)}${g.rec.madeFrom ? ` <span class="crumb-i" title="${esc(`From ${g.rec.madeFrom.name || 'the LO'}'s RCD${g.rec.madeFrom.no ? ' ' + g.rec.madeFrom.no : ''} (made from the Liquidating Officer's records)`)}" aria-label="From the Liquidating Officer's RCD">ⓘ</span>` : ''}${g.rec.madeFrom && !g.nOrs ? ` <span class="pill p-flag">Remitted ₱${money(g.dep)} · collections not yet encoded</span>` : ''}</td><td>${esc(g.rec.fund)}</td><td>${esc(fmtDate(g.rec.date))}</td>
+      <tbody>${realFigs.map((g) => `<tr ${pick ? `data-pick="${esc(g.id)}" tabindex="0"` : ''} class="${g.id === selId ? 'cd-on' : ''}"><td><b>${esc(repName({ ...g.rec, sameDay: false, dupe: 0 }, g.kind))}</b>${ovTag(g)}${loChk(g) ? ' <span class="cd-lowarn" title="Needs checking" aria-label="Needs checking">⚠</span>' : ''}${g.rec.bankCredit?.on ? ' <span class="pill p-part" title="Collections credited to bank: counted as deposited on their dates">Credited to bank</span>' : ''}${chkPill(g)}${g.rec.madeFrom ? ` <span class="crumb-i" title="${esc(`From ${g.rec.madeFrom.name || 'the LO'}'s RCD${g.rec.madeFrom.no ? ' ' + g.rec.madeFrom.no : ''} (made from the Liquidating Officer's records)`)}" aria-label="From the Liquidating Officer's RCD">ⓘ</span>` : ''}${g.rec.madeFrom && !g.nOrs ? ` <span class="pill p-flag">Remitted ₱${money(g.dep)} · collections not yet encoded</span>` : ''}</td><td>${esc(g.rec.fund)}</td><td>${esc(fmtDate(g.rec.date))}</td>
         <td>${g.from ? esc(`${fmtDate(g.from)}–${fmtDate(g.to)}`) : '<span class="dim">—</span>'}</td>${pureLO ? (() => { const cv = covOf(g); return `<td class="cd-rng"><span class="cd-rngt" title="${esc(cv.title)}">${cv.text ? esc(cv.text) : '<span class="dim">—</span>'}</span></td><td class="r">${cv.n}</td>`; })() : `<td class="cd-rng">${hasRange(g) ? `<span class="cd-rngt" title="${esc(rangesShow({ ...g.rec, officerId: o.id }))}">${esc(rangesShow({ ...g.rec, officerId: o.id }))}</span> <small class="dim">· ${g.rangeIn} of ${g.rangeN}</small>${(() => { const t = (g.ors || []).some((x) => x.bnLine) ? rangeByForm(g.ors.filter((x) => x.bnLine)) : bnFromLO(f, g); return t ? `<br><span class="cd-rngt" title="${esc(t)}">${esc(t)}</span>` : ''; })()}` : (() => { const t = g.range.replace(/Accountable Form 51 – (Barangay|LGU) /g, 'AF 51 ') || (g.ors.some((x) => x.bnLine) ? '' : bnFromLO(f, g)), onlyBn = !!t && !(g.ors || []).some((x) => !x.bnLine) && /Booklet No\./.test(t); return `<span class="cd-rngt" title="${esc(t)}">${esc(t) || '—'}</span>${onlyBn ? '' : ' <small class="dim">· no range</small>'}`; })()}</td><td class="r">${orsText(g)}</td>`}
         <td class="r">${money(g.coll)}</td><td class="r">${money(g.dep)}</td><td class="r">${money(g.end)}</td>
 ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.id)}">Edit</button></td>` : ''}</tr>`).join('')}</tbody>
@@ -876,32 +913,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   // Remitted to the LO, an RCD with its OR Range: one remittance per range row (its form and series listed, not typed); the
   // amount starts at that series' collections, corrected when the hard copy differs; each line checked against its ORs.
   // The series as encoded: the LO's lines when she recorded them with their series, else the RCD's OR Range.
-  const loSer = (cur.rec?.deposits || []).filter((d) => d.fromLO && d.from).map((d) => [+d.from, +(d.to || d.from), d.form || bkFormAt(+d.from, o.id)]);
-  const lgSer = toLO && !cur.pending && (hasRange(cur) || loSer.length > 0) && !cbook;
-  const serRec = lgSer ? { ...cur.rec, officerId: o.id } : null;
-
-  const serSrc = loSer.length ? [...new Map(loSer.map((x) => [`${x[0]}|${x[1]}`, x])).values()].sort((x, y) => x[0] - y[0]) : (lgSer && hasRange(cur) ? cur.rec.ranges.map(([a, z], i) => [a, z, rangeFormAt(serRec, i)]) : []);
-  // Each series: its whole total, and the part of ORs already presented in another report (by report, with their numbers).
-  const curIds = new Set((cur.ors || []).map((x) => x.id));
-  const sers = lgSer ? serSrc.map(([a, z, fk0], i) => { const fk = fk0;
-    const ins = f.ors.filter((x) => x.officerId === o.id && x.status !== 'cancelled' && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
-    const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0));
-    const prevBy = new Map(); ins.filter((x) => !curIds.has(x.id)).forEach((x) => { const k = x.reportId || ''; const g = prevBy.get(k) || { k, amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); prevBy.set(k, g); });
-    const prev = [...prevBy.values()].map((g) => { const rr = g.k && f.reports.find((r) => r.id === g.k); return { amt: g.amt, nums: rangesText(mergeRanges(g.rs)).replace(/ – /g, '–'), rep: rr ? repName(rr, rr.kind || K) : `not in this ${K}` }; });
-    // Numbers already used at the last cash exam (beginning booklet), not encoded: presented then; valued for forms with money value.
-    const sb = serBefore(f, o.id, a, z, fk);
-    if (sb.rs.length) prev.unshift({ amt: sb.amt, nums: rangesText(sb.rs).replace(/ – /g, '–'), rep: `last cash exam${exam.lastExamDate ? ` (${fmtDate(exam.lastExamDate)})` : ''}`, before: true, noAmt: !sb.mv });
-    // Per RCD: the amount on the LO's line for this series, else (forms with money value) pieces × denomination, else the ORs.
-    const loAmt = (cur.rec?.deposits || []).filter((d) => d.fromLO && +d.from === a && +(d.to || d.from) === z).reduce((n, d) => n + (+d.amount || 0), 0);
-    const prevAmt = r2(prev.reduce((n, g) => n + g.amt, 0)), perRcd = loAmt > 0.004 ? r2(loAmt) : sb.mv && sb.perRcd > 0 ? sb.perRcd : tot;
-    const mineX = r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0));
-    // Cancelled pieces of this RCD (forms with money value): counted only when Per RCD includes them (no match without).
-    const sc0 = serCancelled(f, o.id, a, z, fk, (x) => curIds.has(x.id));
-    const cxIn = sc0.amt > 0.004 && Math.abs(r2(perRcd - prevAmt - mineX)) > 0.004 && Math.abs(r2(perRcd - prevAmt - mineX - sc0.amt)) <= 0.004;
-    const cx = { amt: cxIn ? sc0.amt : 0, nums: cxIn && sc0.rs.length ? rangesText(sc0.rs).replace(/ – /g, '–') : '' };
-    return { i, a, z, fk, tot, perRcd, cx, should: r2(perRcd - prevAmt - cx.amt), mine: r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0)), prev, prevAmt, label: `${fk ? remFormName(fk) + ' · ' : ''}${a === z ? a : `${a}–${z}`}` }; }) : [];
-  const prevTot = r2(sers.reduce((t, x) => t + x.prevAmt, 0)), cxTot = r2(sers.reduce((t, x) => t + x.cx.amt, 0)), hasCx = cxTot > 0.004, hasPrev = sers.some((x) => x.prev.length) || hasCx;
-  const perTot = r2(sers.reduce((t, x) => t + x.perRcd, 0)), shouldTot = r2(sers.reduce((t, x) => t + x.should, 0)), mineTot = r2(sers.reduce((t, x) => t + x.mine, 0));
+  const { loSer, lgSer, serRec, serSrc, sers, prevTot, cxTot, hasCx, hasPrev, perTot, shouldTot, mineTot } = seriesOf(f, o, exam, cur, K, toLO, cbook);
   const presTxt = JSON.stringify(sers.flatMap((x) => x.prev.map((g) => `${x.fk ? remFormName(x.fk) + ' ' : ''}${g.nums} · ${g.rep} · ${g.noAmt ? 'not encoded' : '₱' + money(g.amt)}`)));
   const cxTxt = JSON.stringify(sers.filter((x) => x.cx.amt > 0.004).map((x) => `${x.fk ? remFormName(x.fk) + ' ' : ''}${x.cx.nums} · ₱${money(x.cx.amt)}`));
   const serOfDep = (d) => sers.find((x) => d.from && +d.from === x.a && sameF(d.form || x.fk, x.fk)) || sers.find((x) => d.from && +d.from >= x.a && +d.from <= x.z) || null;
