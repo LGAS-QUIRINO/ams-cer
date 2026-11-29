@@ -184,12 +184,22 @@ function serBefore(f, officerId, a, z, fk) {
 }
 // Cancelled ORs of a series of a form with money value (the RCD counts its pieces × denomination, the cancelled ones too):
 // { rs, amt } valued at the booklet's denomination; keep(x) picks which (e.g. those of this RCD). Others: none.
+// Forms without money value (AF 51): only the cancelled ORs with the amount counted in the RCD typed (Edit the OR).
 function serCancelled(f, officerId, a, z, fk, keep = () => true) {
-  if (!(MV_FORMS.includes(remForm(fk)) && remForm(fk) !== 'cashbn')) return { rs: [], amt: 0 };
+  if (!(MV_FORMS.includes(remForm(fk)) && remForm(fk) !== 'cashbn')) {
+    const ys = f.ors.filter((x) => x.officerId === officerId && x.status === 'cancelled' && !x.bnLine && +x.cxCounted > 0 && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z && keep(x));
+    return { rs: mergeRanges(ys.map((x) => [+x.serial, maxSer(x)])), amt: r2(ys.reduce((n, x) => n + (+x.cxCounted || 0), 0)) };
+  }
   const xs = f.ors.filter((x) => x.officerId === officerId && x.status === 'cancelled' && !x.bnLine && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z && keep(x));
   let amt = 0; xs.forEach((x) => { const b = f.booklets.find((y) => y.id === x.bookletId) || f.booklets.find((y) => y.officerId === officerId && !y.noSerial && sameF(fk, y.form) && y.from <= +x.serial && +x.serial <= y.to);
     amt += (maxSer(x) - +x.serial + 1) * (b ? faceOfBk(b) : faceOfBk({ form: remForm(fk) })); });
   return { rs: mergeRanges(xs.map((x) => [+x.serial, maxSer(x)])), amt: r2(amt) };
+}
+// Cancelled ORs of a series of a form without money value with no amount typed: a hint when the series does not match.
+function cxHint(f, officerId, a, z, fk) {
+  if (MV_FORMS.includes(remForm(fk))) return '';
+  const ys = f.ors.filter((x) => x.officerId === officerId && x.status === 'cancelled' && !x.bnLine && !(+x.cxCounted > 0) && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
+  return ys.length ? `Cancelled OR ${rangesText(mergeRanges(ys.map((x) => [+x.serial, maxSer(x)]))).replace(/ – /g, '–')} in this series. Was it counted? Type its amount in Edit.` : '';
 }
 // ORs already encoded: the message says where. Those under another officer or auditee (e.g. from a wrong Audit Setup)
 // an admin can move to this officer: dates, amounts and particulars stay; they come as not yet in a report.
@@ -391,6 +401,7 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
       const sc = serCancelled(f, o.id, a, z, d.form || mineBk[0]?.form || ''), am0 = +d.amount || 0, okW = Math.abs(r2(tot + sb.amt) - am0) <= 0.004;
       const cxIn = !okW && sc.amt > 0.004 && Math.abs(r2(tot + sb.amt + sc.amt) - am0) <= 0.004;
       const info = { a, z, tot, ctc, af: r2(tot - ctc), beg, pre: sb.amt, cx: cxIn ? sc.amt : 0, miss: mergeRanges(miss), ok: okW || cxIn };
+      if (!info.ok) info.hint = cxHint(f, o.id, a, z, d.form || mineBk[0]?.form || '');
       fig.serOf.set(d, info);
       if (!info.ok && (tot > 0.004 || miss.length) && !(rec.madeFrom && !list.length)) fig.issues.push(`Series ${a}–${z}: ₱${money(d.amount)} ${d.toLO ? 'remitted' : 'deposited'} on ${fmtDate(d.date)}; ORs encoded in it ₱${money(tot)}${beg ? ` (₱${money(beg)} of them dated before the last cash exam)` : ''}${miss.length ? `; not encoded: ${rangesText(info.miss)}` : ''}.`);
     });
@@ -988,7 +999,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
           if (serL.length) [...(cur.serOf || new Map()).entries()].filter(([, i]) => !i.ok && (i.tot > 0.004 || i.miss.length)).forEach(([d, i]) => {
             const am = +d.amount || 0, df = r2(am - i.tot - (i.pre || 0) - (i.cx || 0)); shown = r2(shown + df);
             items.push(item(df, `Series ${i.a}–${i.z}`, [`${d.toLO ? 'Remitted' : 'Deposited'} ₱${money(am)}, but encoded ${df > 0 ? 'only ' : ''}₱${money(i.tot)}${i.pre ? ` (and ₱${money(i.pre)} used at the last cash exam)` : ''}${i.beg ? ` (₱${money(i.beg)} of them dated before the last cash exam)` : ''}`,
-              i.miss.length ? `Not yet encoded: <b>${esc(rangesText(i.miss))} (${countRanges(i.miss)} OR${countRanges(i.miss) === 1 ? '' : 's'})</b>` : '']));
+              i.miss.length ? `Not yet encoded: <b>${esc(rangesText(i.miss))} (${countRanges(i.miss)} OR${countRanges(i.miss) === 1 ? '' : 's'})</b>` : '', i.hint ? esc(i.hint) : '']));
           });
           const rest = r2(diff - shown); if (Math.abs(rest) > 0.004) items.push(item(rest, 'Other difference', []));
           return `<div class="cd-serchk">⚠ ${remish ? 'Remitted to LO' : DEPS} ₱${money(cur.dep)}, <b>₱${money(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'}</b> than the collections of this ${K} (₱${money(cur.coll)}):<ul class="cd-serul">${items.join('')}</ul></div>`
@@ -2055,7 +2066,9 @@ function remCheck0(f, m, ownId) {
     : f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
   if (!xs.length) return '<span class="pill p-flag">Collections not yet encoded</span>';
   const t = r2(xs.reduce((n, x) => n + rawAmt(x), 0)), d = r2((+m.amount || 0) - t);
-  return Math.abs(d) < 0.005 ? '<span class="pill p-done">ORs agree</span>' : `<span class="pill p-flag" title="ORs encoded in ${a}–${z}: ₱${money(t)}">₱${money(Math.abs(d))} ${d > 0 ? 'not found in the ORs' : 'more in the ORs'}</span>`;
+  if (Math.abs(d) < 0.005) return '<span class="pill p-done">ORs agree</span>';
+  const hn = d > 0 ? cxHint(f, m.collectorId, a, z, formOfSer(m)) : '';
+  return `<span class="pill p-flag" title="${esc(`ORs encoded in ${a}–${z}: ₱${money(t)}${hn ? '\n' + hn : ''}`)}">₱${money(Math.abs(d))} ${d > 0 ? 'not found in the ORs' : 'more in the ORs'}${hn ? ' · cancelled OR inside' : ''}</span>`;
 }
 function depRowHtml(rem, toLO = false, series = false, sers = null) {
   return `<tr class="cd-dep"><td><input class="input" type="date" data-k="date" aria-label="${toLO ? 'Date remitted to LO' : rem ? 'Date received by MTO' : 'Deposit date'}"></td>
@@ -2617,13 +2630,14 @@ async function editOrModal(c, x) {
         <div class="field"><label for="eo-fund">Fund (when not yet reported)</label><select class="input" id="eo-fund">${c.fig.funds.map((fd) => `<option ${fd === x.fund ? 'selected' : ''}>${esc(fd)}</option>`).join('')}</select></div></div>
       <div class="cd-parts" id="eo-parts"><div class="cd-phead"><span>Particulars</span><span class="r">Amount (₱)</span><span></span></div>
         <div id="eo-rows">${items.map((p, i) => `<div class="cd-prow"><label class="sr-only" for="eo-p${i}">Particular ${i + 1}</label><input class="input cd-p" id="eo-p${i}" list="cd-parts" value="${esc(p.p || '')}"><label class="sr-only" for="eo-a${i}">Amount ${i + 1}</label><input class="input r cd-a" id="eo-a${i}" inputmode="decimal" value="${p.amt ? esc(money(p.amt)) : ''}"><button class="btn sm cd-x" type="button" aria-label="Remove particular">✕</button></div>`).join('')}</div>
-        <button class="cd-link" type="button" id="eo-add">+ Add Particular</button></div>`,
+        <button class="cd-link" type="button" id="eo-add">+ Add Particular</button></div>
+      ${MV_FORMS.includes(remForm(x.form)) ? '' : `<div class="field" id="eo-cxbox" style="max-width:340px"><label for="eo-cx">Amount counted in the RCD (₱) <span class="dim">· optional</span></label><input class="input r" id="eo-cx" inputmode="decimal" value="${+x.cxCounted > 0 ? esc(money(x.cxCounted)) : ''}"><small class="dim">Only when the collector counted this cancelled OR in the RCD's amount.</small></div>`}`,
     onOpen: (bg) => {
       const rows = $('#eo-rows', bg);
       const wire = () => $$('.cd-x', rows).forEach((b) => { b.onclick = () => { if ($$('.cd-prow', rows).length > 1) b.closest('.cd-prow').remove(); }; });
       wire();
       $('#eo-add', bg).onclick = () => { const i = $$('.cd-prow', rows).length; const d = document.createElement('div'); d.innerHTML = partRowHtml(i).replace(/cd-p(\d)/g, 'eo-p$1').replace(/cd-a(\d)/g, 'eo-a$1'); rows.appendChild(d.firstElementChild); wire(); };
-      const st = $('#eo-st', bg); const sync = () => { $('#eo-parts', bg).hidden = st.value === 'cancelled'; }; st.onchange = sync; sync();
+      const st = $('#eo-st', bg); const sync = () => { $('#eo-parts', bg).hidden = st.value === 'cancelled'; const cb = $('#eo-cxbox', bg); if (cb) cb.hidden = st.value !== 'cancelled'; }; st.onchange = sync; sync();
     },
     buttons: [{ label: 'Delete OR', value: 'del' }, { label: 'Cancel', value: null }, { label: 'Save', cls: 'primary', value: 'save', check: (bg) => {
       const date = $('#eo-date', bg).value, st = $('#eo-st', bg).value, rep = $('#eo-rep', bg).value;
@@ -2636,6 +2650,7 @@ async function editOrModal(c, x) {
       }
       const r = reps.find((y) => y.id === rep);
       act = { date, status: st, items: st === 'cancelled' ? [] : its, amount: st === 'cancelled' ? 0 : r2(its.reduce((n, i) => n + i.amt, 0)), reportId: rep, fund: r ? r.fund : $('#eo-fund', bg).value };
+      { const ce = $('#eo-cx', bg), cv = ce && st === 'cancelled' ? num(ce.value) : 0; if (ce && ce.value.trim() && st === 'cancelled' && !(cv > 0)) return bad('Enter the amount counted, or leave it blank.'); act.cxCounted = cv > 0 ? r2(cv) : 0; }
       return true;
     } }] }).then((v) => { if (v === 'del') act = 'del'; });
   if (!act) return;
