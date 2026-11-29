@@ -734,7 +734,7 @@ export async function collectionsView(ctx) {
     const ov = r2(R.perTot - R.shouldTot); if (ov <= 0.004) return '';
     const fl = (x) => (x.fk ? remFormName(x.fk) + ' ' : ''), pr = R.sers.flatMap((x) => x.prev.map((p) => `· ${fl(x)}${p.nums} · ${p.rep} · ${p.noAmt ? 'not encoded' : '₱' + money(p.amt)}`)), cx = R.sers.filter((x) => x.cx.amt > 0.004).map((x) => `· ${fl(x)}${x.cx.nums} · ₱${money(x.cx.amt)}`);
     const tip = [...(pr.length ? [`₱${money(R.prevTot)} already presented:`, ...pr] : []), ...(cx.length ? [`₱${money(R.cxTot)} cancelled (no collection):`, ...cx] : []), `Reports ₱${money(R.perTot)} · should be ₱${money(R.shouldTot)}`].join('\n');
-    return ` <span class="pill p-bad" title="${esc(tip)}">Overstated ₱${money(ov)}</span>`; };
+    return ` <span class="cd-ovwarn" title="${esc(`Overstated ₱${money(ov)}\n${tip}`)}" aria-label="Overstated ₱${money(ov)}">⚠</span>`; };
   const needsWork = (g) => g.issues.some((x) => x.startsWith('Series ') || x.startsWith(NIB)) || (g.rec.madeFrom && !g.nOrs) || (hasRange(g) && g.rangeIn < g.rangeN) || loChk(g);
   // The fund worked on: only its reports; the officer's other funds are named (with their counts) so nothing looks missing.
   const otherF = WF ? [...new Set(realFigs.map((g) => g.rec.fund || '').filter((x) => x && x !== WF))].map((x) => ({ x, n: realFigs.filter((g) => g.rec.fund === x).length })) : [];
