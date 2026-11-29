@@ -15,7 +15,7 @@
 import { store, newId, emitChange } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { FORMS, fixBrgyForm, hasRole, isAuditor, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, personKey, samePerson } from './cer.js';
-import { loadForms, FORM_SHORT, exportXlsx, rangesText, mergeRanges, bookletUnused, countRanges, loadXlsx, excelDate, faceOf as faceOfBk } from './forms.js';
+import { loadForms, FORM_SHORT, exportXlsx, rangesText, mergeRanges, bookletUnused, countRanges, loadXlsx, excelDate, faceOf as faceOfBk, MV_FORMS, subtractRanges } from './forms.js';
 
 // Each auditee's funds: General Fund to start; the others are added with the Funds button. A fund already used stays listed.
 const DEFAULT_FUNDS = ['General Fund'];
@@ -167,6 +167,21 @@ export function begOr(f, x, lx, br) {
 export const orInScope = (f, x, from, to, exam) => !!x.date && x.date <= to && (!from || x.date > from || (x.date === from && !begOr(f, x, from, begRangesOf(exam))));
 const orAmount = (o) => (o.status === 'cancelled' || o.beg ? 0 : r2((o.items || []).reduce((n, i) => n + (+i.amt || 0), 0)));
 const maxSer = (x) => (x.range ? +x.serialTo : +x.serial);
+// A series of a collector's RCD against her beginning booklets (Forms Register): its numbers already used at the last cash exam
+// (below the booklet's unused part then), not encoded as ORs. Forms with money value: valued at the booklet's denomination;
+// perRcd is the series as written (pieces × denomination). Others: no amount (only encoded ORs have one).
+function serBefore(f, officerId, a, z, fk) {
+  const mv = MV_FORMS.includes(remForm(fk)) && remForm(fk) !== 'cashbn';
+  const bks = f.booklets.filter((b) => b.officerId === officerId && !b.noSerial && b.form !== 'chk' && sameF(fk, b.form) && b.from <= z && b.to >= a);
+  const enc = f.ors.filter((x) => x.officerId === officerId && !x.bnLine && sameF(fk, x.form) && +x.serial <= z && maxSer(x) >= a).map((x) => [Math.max(a, +x.serial), Math.min(z, maxSer(x))]);
+  let rs = [], amt = 0, perRcd = 0;
+  bks.forEach((b) => { const lo = Math.max(a, b.from), hi = Math.min(z, b.to), face = faceOfBk(b);
+    if (mv) perRcd += (hi - lo + 1) * face;
+    if (!Array.isArray(b.unusedAtStart) || !(b.beginAs || b.issuedAsOf || b.foundAtCount)) return;
+    const used = subtractRanges(subtractRanges([[lo, hi]], b.unusedAtStart.map((r) => [r[0], r[1]])), enc);
+    if (!used.length) return; rs = rs.concat(used.map((r) => [r[0], r[1]])); if (mv) amt += countRanges(used) * face; });
+  return { mv, rs: mergeRanges(rs), amt: r2(amt), perRcd: r2(perRcd) };
+}
 // ORs already encoded: the message says where. Those under another officer or auditee (e.g. from a wrong Audit Setup)
 // an admin can move to this officer: dates, amounts and particulars stay; they come as not yet in a report.
 async function clashOR(refs, f, c, o, form, hits) {
@@ -843,9 +858,14 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
     const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0));
     const prevBy = new Map(); ins.filter((x) => !curIds.has(x.id)).forEach((x) => { const k = x.reportId || ''; const g = prevBy.get(k) || { k, amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); prevBy.set(k, g); });
     const prev = [...prevBy.values()].map((g) => { const rr = g.k && f.reports.find((r) => r.id === g.k); return { amt: g.amt, nums: rangesText(mergeRanges(g.rs)).replace(/ – /g, '–'), rep: rr ? repName(rr, rr.kind || K) : `not in this ${K}` }; });
-    const prevAmt = r2(prev.reduce((n, g) => n + g.amt, 0));
-    return { i, a, z, fk, tot, prev, prevAmt, label: `${fk ? remFormName(fk) + ' · ' : ''}${a === z ? a : `${a}–${z}`}` }; }) : [];
-  const prevTot = r2(sers.reduce((t, x) => t + x.prevAmt, 0)), hasPrev = prevTot > 0.004;
+    // Numbers already used at the last cash exam (beginning booklet), not encoded: presented then; valued for forms with money value.
+    const sb = serBefore(f, o.id, a, z, fk);
+    if (sb.rs.length) prev.unshift({ amt: sb.amt, nums: rangesText(sb.rs).replace(/ – /g, '–'), rep: `last cash exam${exam.lastExamDate ? ` (${fmtDate(exam.lastExamDate)})` : ''}`, before: true, noAmt: !sb.mv });
+    const prevAmt = r2(prev.reduce((n, g) => n + g.amt, 0)), perRcd = sb.mv && sb.perRcd > 0 ? sb.perRcd : tot;
+    return { i, a, z, fk, tot, perRcd, should: r2(perRcd - prevAmt), mine: r2(tot - prev.filter((g) => !g.before).reduce((n, g) => n + g.amt, 0)), prev, prevAmt, label: `${fk ? remFormName(fk) + ' · ' : ''}${a === z ? a : `${a}–${z}`}` }; }) : [];
+  const prevTot = r2(sers.reduce((t, x) => t + x.prevAmt, 0)), hasPrev = sers.some((x) => x.prev.length);
+  const perTot = r2(sers.reduce((t, x) => t + x.perRcd, 0)), shouldTot = r2(sers.reduce((t, x) => t + x.should, 0)), mineTot = r2(sers.reduce((t, x) => t + x.mine, 0));
+  const presTxt = sers.flatMap((x) => x.prev.map((g) => `${g.nums} ${g.rep}`)).join('; ');
   const serOfDep = (d) => sers.find((x) => d.from && +d.from === x.a && sameF(d.form || x.fk, x.fk)) || sers.find((x) => d.from && +d.from >= x.a && +d.from <= x.z) || null;
   const serCell = (d) => { if (!lgSer || !d.from) return ''; const sx = serOfDep(d);
     return `<td><select class="input mono" data-k="ser" aria-label="OR Series" ${enc ? '' : 'disabled'}><option value="">— Series —</option>${sers.map((x) => `<option value="${x.i}" data-tot="${x.tot}" ${sx === x ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></td>`; };
@@ -878,11 +898,14 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   const perSer = lgSer ? (cur.rec?.deposits || []).filter((d) => !d.fromLO && d.toLO && d.from) : [];
   const serTot = r2(sers.reduce((t, x) => t + x.tot, 0));
   const thisTot = r2(serTot - prevTot);
-  const serBreak = lgSer ? `<div class="cd-serbd" id="cd-serbd" data-tot="${hasPrev ? thisTot : serTot}" data-this="${hasPrev ? 1 : ''}" data-lo="${r2((cur.rec?.deposits || []).filter((d) => d.fromLO).reduce((t, d) => t + (+d.amount || 0), 0))}"><div class="cd-serbdh"><b>Series of the RCD</b> <span class="dim">(collections encoded; the remittance is one amount for the RCD)</span></div>
-      ${hasPrev ? `<table class="af-reg cd-sertbl"><thead><tr><th scope="col">Series</th><th scope="col" class="r">Total</th><th scope="col" class="r">Already presented</th><th scope="col" class="r">This ${K}</th></tr></thead>
-        <tbody>${sers.map((x) => `<tr><td class="mono">${esc(x.label)}</td><td class="r">${money(x.tot)}</td>
-          <td class="r">${x.prevAmt > 0.004 ? `<b>${money(x.prevAmt)}</b>${x.prev.map((g) => `<small class="cd-prevn">${esc(g.nums)} · ${esc(g.rep)}</small>`).join('')}` : '<span class="dim">—</span>'}</td><td class="r">${money(r2(x.tot - x.prevAmt))}</td></tr>`).join('')}</tbody>
-        <tfoot><tr class="cd-foot"><td>${sers.length} series</td><td class="r">${money(serTot)}</td><td class="r">${money(prevTot)}</td><td class="r">${money(thisTot)}</td></tr></tfoot></table>`
+  // Already presented (another RCD, or the last cash exam): Per RCD (the series as written), Already presented, Should be; the ORs
+  // encoded in this RCD against Should be; the remittance against Should be (painted below).
+  const serBreak = lgSer ? `<div class="cd-serbd" id="cd-serbd" data-tot="${hasPrev ? shouldTot : serTot}" data-this="${hasPrev ? 1 : ''}" data-pres="${esc(hasPrev ? presTxt : '')}" data-who="${esc(o.name)}" data-lo="${r2((cur.rec?.deposits || []).filter((d) => d.fromLO).reduce((t, d) => t + (+d.amount || 0), 0))}"><div class="cd-serbdh"><b>Series of the RCD</b> <span class="dim">(${hasPrev ? 'as written on the RCD; the remittance is one amount for the RCD' : 'collections encoded; the remittance is one amount for the RCD'})</span></div>
+      ${hasPrev ? `<table class="af-reg cd-sertbl"><thead><tr><th scope="col">Series</th><th scope="col" class="r">Per RCD</th><th scope="col" class="r">Already presented</th><th scope="col" class="r">Should be</th></tr></thead>
+        <tbody>${sers.map((x) => `<tr><td class="mono">${esc(x.label)}</td><td class="r">${money(x.perRcd)}</td>
+          <td class="r">${x.prev.length ? `<b>${money(x.prevAmt)}</b>${x.prev.map((g) => `<small class="cd-prevn">${esc(g.nums)} · ${esc(g.rep)}${g.noAmt ? ' · not encoded' : ` · ${money(g.amt)}`}</small>`).join('')}` : '<span class="dim">—</span>'}</td><td class="r">${money(x.should)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr class="cd-foot"><td>${sers.length} series</td><td class="r">${money(perTot)}</td><td class="r">${money(prevTot)}</td><td class="r">${money(shouldTot)}</td></tr></tfoot></table>
+        <div style="margin-top:6px">${Math.abs(mineTot - shouldTot) < 0.005 ? `<span class="pill p-done">ORs encoded in this ${K} ₱${money(mineTot)} · agree with Should be</span>` : `<span class="pill p-flag">ORs encoded in this ${K} ₱${money(mineTot)}; should be ₱${money(shouldTot)}</span>`}</div>`
       : `<table class="af-reg"><tbody>${sers.map((x) => `<tr><td class="mono">${esc(x.label)}</td><td class="r">${money(x.tot)}</td></tr>`).join('')}</tbody>
       <tfoot><tr class="cd-foot"><td>${sers.length} series · total collections</td><td class="r">${money(serTot)}</td></tr></tfoot></table>`}
       <div class="cd-serbdc" id="cd-serbdc"></div>${perSer.length > 1 && enc ? `<div class="cd-actions" style="justify-content:flex-start"><button class="btn sm" type="button" id="cd-combine">Combine the ${perSer.length} series remittances into one</button></div>` : ''}</div>` : '';
@@ -1494,7 +1517,10 @@ function wireAll(c) {
     const bd = $('#cd-serbd');
     const bdPaint = () => { if (!bd) return; const tot = +bd.dataset.tot || 0, am = r2($$('[data-k="amount"]', depBox).reduce((t, i) => t + (num(i.value) || 0), 0) + (+bd.dataset.lo || 0)), df = r2(am - tot);
       const of = bd.dataset.this ? 'the collections of this RCD' : 'the collections';
-      $('#cd-serbdc').innerHTML = !am ? '' : Math.abs(df) < 0.005 ? `<span class="pill p-done">Remitted ₱${money(am)} · agrees with ${of}</span>` : `<span class="pill p-flag">Remitted ₱${money(am)} · ₱${money(Math.abs(df))} ${df > 0 ? 'more than' : 'less than'} ${of}</span>`; };
+      const pres = bd.dataset.pres || '';
+      $('#cd-serbdc').innerHTML = !am ? '' : Math.abs(df) < 0.005 ? `<span class="pill p-done">Remitted ₱${money(am)} · agrees with ${bd.dataset.this ? 'Should be' : of}</span>`
+        : bd.dataset.this && df > 0 && pres ? `<span class="pill p-flag">${esc(bd.dataset.who || 'The collector')}'s RCD reports ₱${money(am)}; should be ₱${money(tot)} · ₱${money(df)} already presented (${esc(pres)})</span>`
+        : `<span class="pill p-flag">Remitted ₱${money(am)} · ₱${money(Math.abs(df))} ${df > 0 ? 'more than' : 'less than'} ${bd.dataset.this ? 'Should be' : of}</span>`; };
     if (bd) { depBox.addEventListener('input', bdPaint); bdPaint(); }
     { const cb = $('#cd-combine'); if (cb) cb.onclick = async () => {
       const all = (cur.rec?.deposits || []).filter((d) => !d.fromLO && !d.bankAuto), ps = all.filter((d) => d.toLO && d.from);
@@ -1945,6 +1971,19 @@ function remCheck0(f, m, ownId) {
   const xs = one && f.ors.some((x) => x.reportId === m.colReportId) ? f.ors.filter((x) => x.reportId === m.colReportId && x.status !== 'cancelled')
     : m.serList && m.serList.length > 1 ? f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && m.serList.some(([p, q]) => +x.serial >= p && maxSer(x) <= q))
     : f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
+  // Already presented: numbers of the series used at the last cash exam (beginning booklet), and ORs of it in another of the
+  // collector's RCDs (not the one this line goes with). Tagged with the amount; the line keeps its amount (as received).
+  if (!m.fromCol && !(m.serList && m.serList.length > 1)) {
+    const fd = ownId ? f.reports.find((r) => r.id === ownId)?.fund : undefined, cr = fd !== undefined ? colRepOf(f, m, fd || '') : null;
+    const sb = serBefore(f, m.collectorId, a, z, formOfSer(m)), oth = cr && f.ors.some((x) => x.reportId === cr.id) ? xs.filter((x) => x.reportId && x.reportId !== cr.id) : [];
+    if (sb.rs.length || oth.length) {
+      const by = new Map(); oth.forEach((x) => { const g = by.get(x.reportId) || { amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); by.set(x.reportId, g); });
+      const lines = [...(sb.rs.length ? [`${rangesText(sb.rs).replace(/ – /g, '–')} · last cash exam · ${sb.mv ? '₱' + money(sb.amt) : 'not encoded'}`] : []),
+        ...[...by.entries()].map(([rid, g]) => { const rr = f.reports.find((r) => r.id === rid); return `${rangesText(mergeRanges(g.rs)).replace(/ – /g, '–')} · ${rr ? repName(rr, rr.kind) : 'another report'} · ₱${money(g.amt)}`; })];
+      const al = r2(sb.amt + [...by.values()].reduce((n, g) => n + g.amt, 0));
+      return `<span class="pill p-flag" title="${esc(`Already presented:\n${lines.join('\n')}\nShould be ₱${money(r2((+m.amount || 0) - al))}`)}">${al > 0.004 ? `₱${money(al)} already presented` : 'Already presented (last cash exam)'}</span>`;
+    }
+  }
   if (!xs.length) return '<span class="pill p-flag">Collections not yet encoded</span>';
   const t = r2(xs.reduce((n, x) => n + rawAmt(x), 0)), d = r2((+m.amount || 0) - t);
   return Math.abs(d) < 0.005 ? '<span class="pill p-done">ORs agree</span>' : `<span class="pill p-flag" title="ORs encoded in ${a}–${z}: ₱${money(t)}">₱${money(Math.abs(d))} ${d > 0 ? 'not found in the ORs' : 'more in the ORs'}</span>`;
