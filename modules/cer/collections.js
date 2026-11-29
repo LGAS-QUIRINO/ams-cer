@@ -967,6 +967,13 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
             + nib.map((t) => `<p class="cd-serchk">⚠ ${esc(t)}</p>`).join('');
         }
         return [...serL, ...nib].map((t) => `<p class="cd-serchk">⚠ ${esc(t)}</p>`).join('');
+      })()}${(() => {
+        // Liquidating Officer: the collectors' lines with numbers already presented, together (her RCD carries their error).
+        if (!isLO || cur.pending) return '';
+        const ps = (cur.rec?.remittances || []).map((m) => ({ m, pa: presentedAll(f, m, cur.id) })).filter((x) => x.pa);
+        if (!ps.length) return '';
+        const tot = r2(ps.reduce((n, x) => n + x.pa.amt, 0));
+        return `<div class="cd-serchk">⚠ <b>Already presented ₱${money(tot)}</b> in the collectors' RCDs remitted here:<ul class="cd-serul">${ps.map(({ m, pa }) => `<li>${esc(colName(f, refs, m.collectorId))} · ${esc(`${pa.fk ? remFormName(pa.fk) + ' ' : ''}${rsTxt(pa.rs)}`)} · ₱${money(pa.amt)}${pa.parts.some((p) => p.amt === null) ? ' <span class="dim">(part not encoded)</span>' : ''}</li>`).join('')}</ul>Collections should be <b>₱${money(r2(cur.coll - tot))}</b> (₱${money(cur.coll)} − ₱${money(tot)})</div>`;
       })()}</div>
     ${isLO ? `<div class="cd-block"><h3 class="cer-h3">Days with the LO · received → deposited</h3>
       ${lo.length ? `<div class="af-tbl cd-tblbox"><table class="af-reg"><thead><tr><th scope="col">Date Received</th><th scope="col">From</th><th scope="col">Collector's RCD No.</th><th scope="col">Fund</th><th scope="col" class="r">Amount (₱)</th><th scope="col">Date Deposited</th><th scope="col">Status</th><th scope="col" class="r">Days with LO</th><th scope="col">In</th>${enc ? '<th scope="col"></th>' : ''}</tr></thead>
@@ -1943,7 +1950,40 @@ function presentedIn(m, ownId) {
 const presentedText = (hits) => hits.map((h) => `${h.a === h.z ? h.a : `${h.a}–${h.z}`} in ${repName(h.rec, h.kind || 'RCD')}`).join('; ');
 // The collector's RCD of the line is credited to bank: tagged (in her RCD, deposited by the bank credit; not in her SAAF).
 function remCheck(f, m, ownId) { return remCheck0(f, m, ownId) + (m && m.bkLO ? ` <span class="pill p-part" title="${esc(`The collector's RCD${m.bkNo ? ' No. ' + m.bkNo : ''} is credited to bank: counted here as received and credited to bank on the same date (not in the undeposited, not in the SAAF).`)}">Credited to bank</span>` : ''); }
+// A Liquidating Officer's line (one series): the numbers of it already presented, together: in another RCD of this LO, at the
+// last cash exam (beginning booklet, not encoded), or ORs in another of the collector's RCDs (not the one it goes with).
+// { rs (merged), parts [{ rs, where, amt (null: not valued) }], amt, should }; null when none.
+export function presentedAll(f, m, ownId) {
+  if (!m || !m.collectorId || !m.from || (m.serList && m.serList.length > 1) || formOfSer(m) === 'cashbn') return null;
+  const a = +m.from, z = +(m.to || m.from), fk = formOfSer(m);
+  if (!(a > 0) || z < a || z - a > 5000) return null;
+  const ors = f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && !x.bnLine && sameF(fk, x.form) && +x.serial <= z && maxSer(x) >= a);
+  const amtIn = (rs) => r2(ors.filter((x) => rs.some(([p, q]) => +x.serial >= p && maxSer(x) <= q)).reduce((n, x) => n + rawAmt(x), 0));
+  const parts = []; let taken = [];
+  // In another RCD of this LO.
+  const byRep = new Map(); (ownId !== undefined ? presentedIn(m, ownId) : []).forEach((h) => { const k = h.rec.id || repName(h.rec, h.kind || 'RCD'); const g = byRep.get(k) || { where: repName(h.rec, h.kind || 'RCD'), rs: [] }; g.rs.push([h.a, h.z]); byRep.set(k, g); });
+  byRep.forEach((g) => { const rs = mergeRanges(g.rs); parts.push({ rs, where: g.where, amt: amtIn(rs) }); taken = taken.concat(rs); });
+  // At the last cash exam.
+  const sb = serBefore(f, m.collectorId, a, z, fk), brs = taken.length ? subtractRanges(sb.rs, taken) : sb.rs;
+  if (brs.length) { const face = sb.mv && countRanges(sb.rs) ? sb.amt / countRanges(sb.rs) : 0; const lx = (f.exams || []).filter((e) => e.officerId === m.collectorId && e.lastExamDate).map((e) => e.lastExamDate).sort().pop();
+    parts.push({ rs: mergeRanges(brs), where: `last cash exam${lx ? ` (${fmtDate(lx)})` : ''}`, amt: sb.mv ? r2(countRanges(brs) * face) : null }); taken = taken.concat(brs); }
+  // ORs of it in another of the collector's RCDs (the RCD the line goes with has ORs).
+  const fd = ownId ? f.reports.find((r) => r.id === ownId)?.fund : undefined;
+  const cr = m.colReportId ? f.reports.find((r) => r.id === m.colReportId) : fd !== undefined ? colRepOf(f, m, fd || '') : null;
+  if (cr && ors.some((x) => x.reportId === cr.id)) {
+    const by = new Map(); ors.filter((x) => x.reportId && x.reportId !== cr.id && !taken.some(([p, q]) => +x.serial >= p && maxSer(x) <= q)).forEach((x) => { const g = by.get(x.reportId) || []; g.push([+x.serial, maxSer(x)]); by.set(x.reportId, g); });
+    by.forEach((rs0, rid) => { const rr = f.reports.find((r) => r.id === rid), rs = mergeRanges(rs0); parts.push({ rs, where: rr ? repName(rr, rr.kind || 'RCD') : 'another report', amt: amtIn(rs) }); taken = taken.concat(rs); });
+  }
+  if (!parts.length) return null;
+  parts.sort((x, y) => x.rs[0][0] - y.rs[0][0]);
+  const amt = r2(parts.reduce((n, p) => n + (p.amt || 0), 0));
+  return { rs: mergeRanges(taken), parts, amt, should: r2((+m.amount || 0) - amt), fk };
+}
+const rsTxt = (rs) => rangesText(rs).replace(/ – /g, '–');
 function remCheck0(f, m, ownId) {
+  // Already presented (another RCD of this LO, the last cash exam, another RCD of the collector): one red tag, the details on hover.
+  { const pa = presentedAll(f, m, ownId);
+    if (pa) return `<span class="pill p-bad" title="${esc(`Already presented:\n${pa.parts.map((p) => `${rsTxt(p.rs)} · ${p.where} · ${p.amt === null ? 'not encoded' : '₱' + money(p.amt)}`).join('\n')}\n₱${money(pa.amt)} already presented · should be ₱${money(pa.should)}`)}">Already presented · ${esc(rsTxt(pa.rs))}</span>`; }
   // Numbers already presented in another RCD of this LO: shown first (delete the line, or correct its series).
   if (ownId !== undefined) { const hits = presentedIn(m, ownId); if (hits.length) return `<span class="pill p-bad" title="${esc(`Already presented: ${presentedText(hits)}`)}">Already presented · ${esc(presentedText(hits))}</span>`; }
   // Cash Ticket (Booklet No.): the collector's lines of that booklet in the collector's report (else in any report of hers).
@@ -1971,19 +2011,6 @@ function remCheck0(f, m, ownId) {
   const xs = one && f.ors.some((x) => x.reportId === m.colReportId) ? f.ors.filter((x) => x.reportId === m.colReportId && x.status !== 'cancelled')
     : m.serList && m.serList.length > 1 ? f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && m.serList.some(([p, q]) => +x.serial >= p && maxSer(x) <= q))
     : f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
-  // Already presented: numbers of the series used at the last cash exam (beginning booklet), and ORs of it in another of the
-  // collector's RCDs (not the one this line goes with). Tagged with the amount; the line keeps its amount (as received).
-  if (!m.fromCol && !(m.serList && m.serList.length > 1)) {
-    const fd = ownId ? f.reports.find((r) => r.id === ownId)?.fund : undefined, cr = fd !== undefined ? colRepOf(f, m, fd || '') : null;
-    const sb = serBefore(f, m.collectorId, a, z, formOfSer(m)), oth = cr && f.ors.some((x) => x.reportId === cr.id) ? xs.filter((x) => x.reportId && x.reportId !== cr.id) : [];
-    if (sb.rs.length || oth.length) {
-      const by = new Map(); oth.forEach((x) => { const g = by.get(x.reportId) || { amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); by.set(x.reportId, g); });
-      const lines = [...(sb.rs.length ? [`${rangesText(sb.rs).replace(/ – /g, '–')} · last cash exam · ${sb.mv ? '₱' + money(sb.amt) : 'not encoded'}`] : []),
-        ...[...by.entries()].map(([rid, g]) => { const rr = f.reports.find((r) => r.id === rid); return `${rangesText(mergeRanges(g.rs)).replace(/ – /g, '–')} · ${rr ? repName(rr, rr.kind) : 'another report'} · ₱${money(g.amt)}`; })];
-      const al = r2(sb.amt + [...by.values()].reduce((n, g) => n + g.amt, 0));
-      return `<span class="pill p-flag" title="${esc(`Already presented:\n${lines.join('\n')}\nShould be ₱${money(r2((+m.amount || 0) - al))}`)}">${al > 0.004 ? `₱${money(al)} already presented` : 'Already presented (last cash exam)'}</span>`;
-    }
-  }
   if (!xs.length) return '<span class="pill p-flag">Collections not yet encoded</span>';
   const t = r2(xs.reduce((n, x) => n + rawAmt(x), 0)), d = r2((+m.amount || 0) - t);
   return Math.abs(d) < 0.005 ? '<span class="pill p-done">ORs agree</span>' : `<span class="pill p-flag" title="ORs encoded in ${a}–${z}: ₱${money(t)}">₱${money(Math.abs(d))} ${d > 0 ? 'not found in the ORs' : 'more in the ORs'}</span>`;
