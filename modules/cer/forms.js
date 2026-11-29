@@ -941,7 +941,7 @@ function historyHtml(refs, f, b) {
 // (a new booklet of the new officer, its history so far copied), the used part staying with the outgoing officer.
 // Returns { whole, a, z, newId }.
 export async function transferBooklet(refs, f, b, off, date, why, whyt = '', note = '') {
-  const t = transferPart(b); if (t.none) return null;
+  const t = transferPart(b, date); if (t.none) return null;
   const next = { ...strip(b), history: [...(b.history || [])] };
   const frName = f.officers.find((o) => o.id === b.officerId)?.name || 'previous officer', toName = f.officers.find((o) => o.id === off)?.name || 'the new officer';
   const rTxt = why === 'turnover' ? 'Turnover of accountability' : `Other: ${whyt}`, ev = { reason: why, ...(why === 'other' ? { why: whyt } : {}), fromId: b.officerId };
@@ -964,9 +964,11 @@ export async function transferBooklet(refs, f, b, off, date, why, whyt = '', not
 }
 // What a transfer moves: the whole booklet when nothing is used (or no serial numbers); else the unused numbers at its end
 // (the used part, and any skipped numbers before the last used one, stay with the outgoing officer). none: nothing unused at the end.
-export function transferPart(b) {
-  if (b.noSerial || usedOf(b) === 0) return { whole: true };
-  const un = rawUnused(b), tail = un.find(([, z]) => z === b.to);
+// date: as of the transfer date (the numbers used before that day; ORs issued on or after it are the new officer's).
+export function transferPart(b, date) {
+  const un = date ? rawUnused(b, date, true) : rawUnused(b);
+  if (b.noSerial || countRanges(un) === b.qty) return { whole: true };
+  const tail = un.find(([, z]) => z === b.to);
   return tail ? { a: tail[0], z: b.to } : { none: true };
 }
 async function bookletModal(ctx, f, b, offs) {
@@ -992,10 +994,10 @@ async function bookletModal(ctx, f, b, offs) {
     onOpen: (bg) => {
       const act = $('#m-act', bg); if (!act) return;
       const sync = () => { const tr = act.value === 'transfer'; $('#m-offbox', bg).hidden = !['issue', 'transfer'].includes(act.value); $('#m-whybox', bg).hidden = !tr; $('#m-whytbox', bg).hidden = !tr || $('#m-why', bg).value !== 'other';
-        const sp = $('#m-split', bg), t = tr ? transferPart(b) : null, to = f.officers.find((o) => o.id === $('#m-off', bg).value)?.name || 'the new officer', fr = f.officers.find((o) => o.id === b.officerId)?.name || 'the officer';
+        const sp = $('#m-split', bg), t = tr ? transferPart(b, $('#m-date', bg).value) : null, to = f.officers.find((o) => o.id === $('#m-off', bg).value)?.name || 'the new officer', fr = f.officers.find((o) => o.id === b.officerId)?.name || 'the officer';
         sp.hidden = !t; if (t) sp.innerHTML = t.none ? '<b class="warn-t">No unused numbers at the end of this booklet to transfer.</b>' : t.whole ? `The whole booklet goes to <b>${esc(to)}</b>.`
           : `Only the unused <b>${t.a}–${t.z}</b> (${t.z - t.a + 1} pcs) goes to <b>${esc(to)}</b>; <b>${b.from}–${t.a - 1}</b> stays with <b>${esc(fr)}</b>.`; };
-      act.onchange = sync; $('#m-why', bg).onchange = sync; $('#m-off', bg).onchange = sync; sync(); },
+      act.onchange = sync; $('#m-why', bg).onchange = sync; $('#m-off', bg).onchange = sync; $('#m-date', bg).onchange = sync; sync(); },
     buttons: [
       ...(isAuditor(refs) ? [{ label: 'Delete', cls: 'danger', value: 'del', check: () => { const why = whyNoDelete(f, b); if (why) toast(why, 'bad'); return !why; } }] : []),
       ...(enc ? [{ label: 'Edit', value: 'edit' }] : []),
@@ -1006,7 +1008,7 @@ async function bookletModal(ctx, f, b, offs) {
       const why = act === 'transfer' ? $('#m-why', bg).value : '', whyt = $('#m-whyt', bg).value.trim();
       if (act === 'transfer' && !why) { toast('Choose the reason for the transfer.', 'bad'); return false; }
       if (act === 'transfer' && why === 'other' && !whyt) { toast('Explain the reason for the transfer.', 'bad'); return false; }
-      if (act === 'transfer' && transferPart(b).none) { toast('No unused numbers at the end of this booklet to transfer.', 'bad'); return false; }
+      if (act === 'transfer' && transferPart(b, date).none) { toast('No unused numbers at the end of this booklet to transfer.', 'bad'); return false; }
       bookletModal.pending = { act, off, date, note: $('#m-note', bg).value.trim(), why, whyt };
       return true;
     } }] : [{ label: 'Close', cls: 'primary', value: null }])] });

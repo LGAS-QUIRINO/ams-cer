@@ -32,7 +32,8 @@ const rangeTxt = (a, z) => (a === z ? `${a}` : `${a}–${z}`);
 
 // Everything of the turnover, from the records: { rec, out, inc, date, cash, forms, checks, ca }.
 export function tovData(f, audit, exam, A, rec) {
-  const o = exam.o, date = audit.countDate;
+  // The actual date of turnover (typed; default the cash count date): the forms are transferred as of it.
+  const o = exam.o, countDate = audit.countDate, date = (rec && rec.actualDate) || countDate;
   const inc = rec && rec.incomingId ? f.officers.find((x) => x.id === rec.incomingId) || null : null;
   // I. Cash: the count of the outgoing AO; the collections part is turned over, a cash advance's part is not transferable.
   const cnt = A.count;
@@ -45,7 +46,7 @@ export function tovData(f, audit, exam, A, rec) {
   const done = (rec && rec.done) || {}, skip = new Set((rec && rec.skip) || []);
   const rows = [];
   f.booklets.filter((b) => b.officerId === o.id && held(b) && !done[b.id]).forEach((b) => {
-    const t = transferPart(b); if (t.none) return;
+    const t = transferPart(b, date); if (t.none) return;
     const a = t.whole ? b.from : t.a, z = t.whole ? b.to : t.z, qty = b.noSerial ? (bookletUnused(b) || []).reduce((n, [x, y]) => n + y - x + 1, 0) : z - a + 1;
     if (!qty) return;
     const face = MV_FORMS.includes(b.form) ? faceOf(b) : 0;
@@ -58,7 +59,10 @@ export function tovData(f, audit, exam, A, rec) {
   const caSt = (A.st || []).find((b) => b.key === 'ca');
   const ca = caSt ? { label: caSt.label, beg: caSt.beg, granted: caSt.debit, liq: caSt.credit, bal: caSt.balance } : null;
   rows.forEach((r) => { r.name = formName(r); r.ser = serial(r); });
-  return { rec, out: o, inc, date, cash, forms, checks, ca, reasonText: tovReason(rec?.reason) };
+  // ORs of the outgoing officer, from the forms turned over (not yet transferred), dated on or after the turnover date.
+  const late = f.ors.filter((x) => x.officerId === o.id && !x.bnLine && x.date && x.date >= date && rows.some((r) => !r.bn && r.form === x.form && +x.serial >= +r.a && +x.serial <= +r.z))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || +a.serial - +b.serial);
+  return { rec, out: o, inc, date, countDate, early: date < countDate, late, cash, forms, checks, ca, reasonText: tovReason(rec?.reason) };
 }
 const formName = (r) => (r.chk ? 'Checks' : FORM_SHORT[r.form] || r.form);
 const serial = (r) => (r.bn ? `BN. ${r.bn}` : rangeTxt(r.a, r.z));
@@ -80,7 +84,7 @@ export async function turnoverView(ctx) {
   const top = `<div class="panel cd-bar cc-bar">
       <div class="field"><label for="tv-audit">Cash Examination</label><select class="input" id="tv-audit">${audits.map((a) => `<option value="${esc(a.id)}" ${a.id === audit.id ? 'selected' : ''}>${esc(agencyName(refs, refs.lgu[a.lguId]))} · ${esc(fmtDate(a.countDate))}</option>`).join('')}</select></div>
       <div class="field"><label for="tv-exam">Outgoing Accountable Officer</label><select class="input" id="tv-exam">${exams.map((e) => `<option value="${esc(e.id)}" ${exam && e.id === exam.id ? 'selected' : ''}>${esc(e.o.name)}${e.o.designation ? ' · ' + esc(e.o.designation) : ''}</option>`).join('')}</select></div>
-      <div class="field"><span class="cd-lbl">Date of Turnover (cash count)</span><div class="cc-cpn"><b>${esc(fmtDate(audit.countDate))}</b></div></div></div>`;
+      <div class="field"><span class="cd-lbl">Cash count</span><div class="cc-cpn"><b>${esc(fmtDate(audit.countDate))}</b></div></div></div>`;
   const wireTop = () => { $('#tv-audit').onchange = (e) => go({ a: e.target.value, e: '' }); $('#tv-exam').onchange = (e) => go({ e: e.target.value }); };
   if (!exam) return { crumb, body: hello + top + '<div class="panel"><div class="empty"><b>No accountable officer in this cash examination.</b>Add the officers in Audit Setup.</div></div>', wire: wireTop };
 
@@ -93,12 +97,13 @@ export async function turnoverView(ctx) {
       <div class="cd-g2">
         <div class="field"><label for="tv-inc">Incoming Accountable Officer (or designated custodian)</label><select class="input" id="tv-inc" ${enc ? '' : 'disabled'}><option value="">— Choose the officer —</option>${offs.map((x) => `<option value="${esc(x.id)}" ${rec && rec.incomingId === x.id ? 'selected' : ''}>${esc(x.name)}${x.designation ? ' · ' + esc(x.designation) : ''}</option>`).join('')}</select></div>
         <div class="field"><label for="tv-why">Reason</label><select class="input" id="tv-why" ${enc ? '' : 'disabled'}><option value="">— Choose the reason —</option>${TOV_REASONS.map(([k, l]) => `<option value="${k}" ${rec && rec.reason === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+        <div class="field"><label for="tv-date">Date of Turnover (actual)</label><input class="input" type="date" id="tv-date" value="${esc((rec && rec.actualDate) || audit.countDate)}" ${enc ? '' : 'disabled'}><small class="dim">The day the forms were handed over; the cash count date if the same.</small></div>
         <div class="field"><label for="tv-ord">Office Order No. (optional)</label><input class="input" id="tv-ord" value="${esc(rec?.orderNo || '')}" ${enc ? '' : 'disabled'}></div>
         <div class="field" style="align-self:end">${enc ? `<button class="btn primary" type="button" id="tv-save">${rec ? 'Save changes' : 'Start the turnover'}</button>` : ''}${rec ? ` <a class="btn" href="#/cer/reports?a=${esc(audit.id)}&e=${esc(exam.id)}&rep=tov">View the report</a>` : ''}</div>
       </div>${rec ? '' : '<p class="af-note">Choose the incoming officer and the reason, then start the turnover: the cash and forms below are listed for it.</p>'}</div>`;
   // I. Cash
   const c = D.cash;
-  const cashP = `<div class="panel"><h3 class="cer-h3">I. Cash turned over <span class="dim">(cash count of ${esc(o.name)}, ${esc(fmtDate(D.date))})</span></h3>
+  const cashP = `<div class="panel"><h3 class="cer-h3">I. Cash turned over <span class="dim">(cash count of ${esc(o.name)}, ${esc(fmtDate(D.countDate))})</span></h3>
     ${c.counted ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th>Accountability</th><th class="r">Per books</th><th class="r">Cash counted</th><th>Turnover</th></tr></thead>
       <tbody>${c.books.map((b) => `<tr><td>${esc(b.label)}</td><td class="r">${money(b.books)}</td><td class="r">${b.inv === null || b.inv === undefined ? '—' : money(b.inv)}</td><td>${b.ca ? '<span class="pill p-flag">Not transferable: liquidate or refund</span>' : '<span class="pill p-done">Turned over</span>'}</td></tr>`).join('')}</tbody>
       <tfoot><tr class="cd-foot"><td>Cash turned over</td><td></td><td class="r">${money(c.turned)}</td><td></td></tr></tfoot></table></div>
@@ -120,13 +125,19 @@ export async function turnoverView(ctx) {
     ${D.ca ? `<table class="af-reg" style="max-width:520px"><tbody><tr><td>Unliquidated, last cash exam</td><td class="r">${money(D.ca.beg)}</td></tr><tr><td>Add: Cash advances granted</td><td class="r">${money(D.ca.granted)}</td></tr><tr><td>Less: Liquidations and refunds</td><td class="r">${money(D.ca.liq)}</td></tr>
       <tr class="cd-foot"><td>Unliquidated, ${esc(fmtDate(D.date))}</td><td class="r">${money(D.ca.bal)}</td></tr></tbody></table>
       ${D.ca.bal > 0.004 ? `<p class="af-note"><span class="pill p-flag">To be liquidated or refunded before clearance</span> Transfer of a cash advance from one accountable officer to another is not allowed (COA Circular 97-002).</p>` : ''}` : '<div class="cd-info">No cash advance accountability for this officer.</div>'}</div>`;
-  const body = hello + top + head + (rec ? cashP + formsP + caP : '');
+  const warn = rec ? `${D.early ? `<div class="cd-info">Turnover made on <b>${esc(fmtDate(D.date))}</b>, before the cash examination of ${esc(fmtDate(D.countDate))}: the forms are transferred as of ${esc(fmtDate(D.date))}; the cash is as counted on ${esc(fmtDate(D.countDate))}.</div>` : ''}
+    ${D.late.length ? `<div class="cd-serchk">⚠ <b>${esc(o.name)} issued ${D.late.length} OR${D.late.length === 1 ? '' : 's'} from the forms turned over, on or after the turnover date:</b><span class="cd-serd">${esc(D.late.slice(0, 12).map((x) => `${x.serial} (${fmtDate(x.date)})`).join(', '))}${D.late.length > 12 ? ` and ${D.late.length - 12} more` : ''}</span><span class="cd-serd">Check the date of turnover, or whether both officers collected from the same booklet.</span></div>` : ''}` : '';
+  const body = hello + top + head + warn + (rec ? cashP + formsP + caP : '');
   return { crumb, body, wire: () => {
     wireTop();
     const sv = $('#tv-save'); if (sv) sv.onclick = async () => {
       const inc = $('#tv-inc').value, why = $('#tv-why').value;
       if (!inc) return toast('Choose the incoming officer.', 'bad'); if (!why) return toast('Choose the reason.', 'bad');
-      await store.save('cer_settings', tovId(exam), { ...(rec ? (({ id, ...x }) => x)(rec) : { skip: [], done: {} }), auditId: audit.id, examId: exam.id, officerId: o.id, incomingId: inc, reason: why, orderNo: $('#tv-ord').value.trim() }, by(refs));
+      const ad = $('#tv-date').value; if (!ad) return toast('Enter the date of turnover.', 'bad');
+      if (ad > audit.countDate) return toast(`The date of turnover cannot be after the cash count (${fmtDate(audit.countDate)}).`, 'bad');
+      if (exam.lastExamDate && ad < exam.lastExamDate) return toast(`The date of turnover cannot be before the last cash exam (${fmtDate(exam.lastExamDate)}).`, 'bad');
+      if (rec && rec.done && Object.keys(rec.done).length && ad !== ((rec.actualDate) || audit.countDate)) return toast('Booklets are already transferred on the earlier date: the date can no longer be changed here.', 'bad');
+      await store.save('cer_settings', tovId(exam), { ...(rec ? (({ id, ...x }) => x)(rec) : { skip: [], done: {} }), auditId: audit.id, examId: exam.id, officerId: o.id, incomingId: inc, reason: why, actualDate: ad, orderNo: $('#tv-ord').value.trim() }, by(refs));
       toast(rec ? 'Turnover saved.' : 'Turnover started.', 'ok');
     };
     // Unticking keeps a booklet out (saved, so the report shows it as not transferred).
@@ -158,6 +169,7 @@ export function tovHtml(c) {
       <tr><td>Incoming Accountable Officer</td><td><b>${esc(D.inc ? D.inc.name : '')}</b></td><td>Position</td><td>${esc(D.inc?.designation || '')}</td></tr>
       <tr><td>Date of Turnover</td><td><b>${esc(fmtDate(D.date))}</b></td><td>Reason</td><td>${esc(tovReason(D.rec?.reason))}</td></tr>
       ${D.rec?.orderNo ? `<tr><td>Office Order No.</td><td colspan="3">${esc(D.rec.orderNo)}</td></tr>` : ''}</table>
+    ${D.early ? `<p>Turnover made on ${esc(fmtDate(D.date))}, before the cash examination of ${esc(fmtDate(D.countDate))}.</p>` : ''}
     <h3>I. CASH TURNED OVER</h3>
     <table class="rp-t"><thead><tr><th>Accountability</th><th class="r">Per Books</th><th class="r">Cash Counted</th><th>Remarks</th></tr></thead>
       <tbody>${D.cash.counted ? D.cash.books.map((b) => `<tr><td>${esc(b.label)}</td><td class="r">${money(b.books)}</td><td class="r">${b.inv === null || b.inv === undefined ? '' : money(b.inv)}</td><td>${b.ca ? 'Not transferable; to be liquidated or refunded' : 'Turned over'}</td></tr>`).join('') : none(4)}

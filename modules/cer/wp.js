@@ -655,7 +655,7 @@ function tovSheet(wb, c) {
   line('INVENTORY AND TURNOVER OF ACCOUNTABILITY', true); r++;
   row(['Outgoing Accountable Officer', `${D.out.name}${D.out.designation ? ' · ' + D.out.designation : ''}`]);
   row(['Incoming Accountable Officer', D.inc ? `${D.inc.name}${D.inc.designation ? ' · ' + D.inc.designation : ''}` : '']);
-  row(['Date of Turnover', fmtDate(D.date)]); row(['Reason', D.reasonText || '']); if (D.rec?.orderNo) row(['Office Order No.', D.rec.orderNo]); r++;
+  row(['Date of Turnover', fmtDate(D.date)]); if (D.early) row(['', `Turnover made on ${fmtDate(D.date)}, before the cash examination of ${fmtDate(D.countDate)}.`]); row(['Reason', D.reasonText || '']); if (D.rec?.orderNo) row(['Office Order No.', D.rec.orderNo]); r++;
   line('I. CASH TURNED OVER', true, false);
   row(['Accountability', 'Per Books', 'Cash Counted', 'Remarks'], { bold: true, box: true });
   D.cash.books.forEach((b) => row([b.label, b.books, b.inv ?? '', b.ca ? 'Not transferable; to be liquidated or refunded' : 'Turned over'], { box: true }));
