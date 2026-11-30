@@ -212,7 +212,7 @@ function seriesOf(f, o, exam, g, K, toLO, cbook) {
   // Each series: its whole total, and the part of ORs already presented in another report (by report, with their numbers).
   const curIds = new Set((g.ors || []).map((x) => x.id));
   const sers = lgSer ? serSrc.map(([a, z, fk0], i) => { const fk = fk0;
-    const ins = f.ors.filter((x) => x.officerId === o.id && x.status !== 'cancelled' && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
+    const ins = orsOf(f, o.id).filter((x) => x.status !== 'cancelled' && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
     const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0));
     const prevBy = new Map(); ins.filter((x) => !curIds.has(x.id)).forEach((x) => { const k = x.reportId || ''; const g = prevBy.get(k) || { k, amt: 0, rs: [] }; g.amt = r2(g.amt + rawAmt(x)); g.rs.push([+x.serial, maxSer(x)]); prevBy.set(k, g); });
     const prev = [...prevBy.values()].map((g) => { const rr = g.k && f.reports.find((r) => r.id === g.k); return { amt: g.amt, nums: rangesText(mergeRanges(g.rs)).replace(/ – /g, '–'), rep: rr ? repName(rr, rr.kind || K) : `not in this ${K}`, rid: rr ? rr.id : '' }; });
@@ -497,7 +497,7 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
   });
   return { chains, byId: out, funds: allFunds, keys: keys.map((k) => k.key), kinds };
 }
-const quickColl = (f, r) => r2(f.ors.filter((x) => x.reportId === r.id && x.status !== 'cancelled').reduce((n, x) => n + orAmount(x), 0) + sum(r.remittances || [], 'amount'));
+const quickColl = (f, r) => r2(orsIn(f, r.id).filter((x) => x.status !== 'cancelled').reduce((n, x) => n + orAmount(x), 0) + sum(r.remittances || [], 'amount'));
 
 // Days with the LO: each remittance (and the LO's own collections of a day) is covered by the deposits in date order.
 function loDays(f, o, chains, countDate) {
