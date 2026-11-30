@@ -108,7 +108,10 @@ export function startSync() {
   started = true;
   window.addEventListener('online', () => syncNow());
   window.addEventListener('offline', () => publish({ status: 'offline' }));
-  window.addEventListener('outbox-changed', () => { refreshPending(); clearTimeout(timer); timer = setTimeout(syncNow, 800); });
+  // Each save fires this: the waiting count is read once after a pause (not at every save: a long outbox read at each of
+  // hundreds of saves made encoding slow), and sending starts after the saves pause.
+  let pt = null;
+  window.addEventListener('outbox-changed', () => { clearTimeout(pt); pt = setTimeout(refreshPending, 400); clearTimeout(timer); timer = setTimeout(syncNow, 1500); });
   setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, CONFIG.SYNC_EVERY_MS || 60000);
   return syncNow();
 }

@@ -125,6 +125,8 @@ const KIND_PICK = { SCD: 'SCD – Collections and Deposits', RCD: 'RCD – Colle
 window.addEventListener('ams-refreshed', () => { LIGHT = null; FC.f = null; FC.v = -1; CHK.v = -1; });
 // Encoded ORs: the latest 100 lines shown (a long list is slow to draw at every save); Show all, or a search, shows all.
 const ORLIST = { all: '', q: '' };   // all: the list key shown whole; q: the search typed
+// Speed line (temporary): what the last Collections screen spent its time on.
+export const SPEED = { read: 0, moved: 0 };
 const FC = { v: -1, f: null };                       // records read for Collections, at data version v
 const CHK = { v: -1, ov: new Map(), lo: new Map() };   // each RCD's ⚠ (Overstated, needs checking), at data version v
 let LIGHT = null;      // the officer being encoded (set by a save from the entry line)
@@ -572,9 +574,11 @@ async function crossFundFix(f, refs, lguId) {
 export async function collectionsView(ctx) {
   const { refs, q } = ctx;
   // The records read once and kept while nothing is saved or synced (moving from one RCD to another reads nothing again).
+  const T0 = performance.now(); SPEED.read = 0; SPEED.moved = SPEED.moved || 0;
   let f;
   if (FC.f && FC.v === dataV()) f = FC.f;
   else { const v0 = dataV(); f = await loadForms(); f.reports = tagSameDay((await store.list('cer_reports')).map(flat)); FC.f = v0 === dataV() ? f : null; FC.v = v0; }
+  SPEED.read = Math.round(performance.now() - T0);
   if (CHK.v !== dataV()) { CHK.v = dataV(); CHK.ov.clear(); CHK.lo.clear(); }
   BKS = f.booklets;
   const crumb = 'Collections & Deposits';
@@ -602,7 +606,7 @@ export async function collectionsView(ctx) {
   let fig = figuresOf(f, o, funds, audit.countDate, lgu, exam, LIGHTNOW);
   // Records dated on or before a submitted report go into it (e.g. ORs encoded after the SCD was added).
   SHELL_LINES = new Map(); f.reports.forEach((r) => (r.remittances || []).filter((m) => !m.fromCol && m.reportId).forEach((m) => { const l = SHELL_LINES.get(m.reportId) || []; l.push(m); SHELL_LINES.set(m.reportId, l); }));
-  if (!LIGHTNOW && canEncode(refs) && misplaced(fig)) { await sweepChains(f, fig, refs); return collectionsView(ctx); }
+  if (!LIGHTNOW && canEncode(refs) && misplaced(fig)) { SPEED.moved++; await sweepChains(f, fig, refs); return collectionsView(ctx); }
   if (!LIGHTNOW && canEncode(refs) && !isBrgy(lgu) && await crossFundFix(f, refs, audit.lguId)) return collectionsView(ctx);
   const isLO = (exam.functions || []).includes('liquidating');
   LO_REMS = isLO ? Object.values(fig.chains).flatMap((ch) => ch.figs).flatMap((g) => (g.rec?.remittances || []).map((m) => ({ id: g.id, rec: g.rec, kind: g.kind, m }))) : [];

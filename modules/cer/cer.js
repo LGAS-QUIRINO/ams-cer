@@ -346,6 +346,7 @@ export async function render(ctx) {
     if (parts[0] === 'banks' && LASTPART !== 'banks') (await import('./banks.js')).resetTabs();
     if (parts[0] === 'count' && LASTPART !== 'count') (await import('./count.js')).resetTabs();
     LASTPART = parts[0];
+    const T0 = performance.now(); const colMod = parts[0] === 'collections' ? await import('./collections.js') : null; if (colMod) colMod.SPEED.moved = 0;
     const { body, crumb, wire, subExtra } = parts[0] === 'forms' ? await (await import('./forms.js')).formsView(ctx)
       : parts[0] === 'collections' ? await (await import('./collections.js')).collectionsView(ctx) : parts[0] === 'advances' ? await (await import('./advances.js')).advancesView(ctx) : parts[0] === 'banks' ? await (await import('./banks.js')).banksView(ctx) : parts[0] === 'count' ? await (await import('./count.js')).countView(ctx) : parts[0] === 'turnover' ? await (await import('./turnover.js')).turnoverView(ctx): parts[0] === 'verify' ? await (await import('./verify.js')).verifyView(ctx) : parts[0] === 'cashbook' ? await (await import('./cashbook.js')).cashbookView(ctx) : await (await import('./reports.js')).reportsView(ctx);
     const cer0 = await loadCer();
@@ -354,6 +355,10 @@ export async function render(ctx) {
     tidyTop(); wireSelBar(refs, cer0);
     $$('[data-soon]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); toast(`${a.dataset.soon} comes next. It is not built yet.`); }; });
     if (wire) wire();
+    // Speed line (temporary): the time of this screen, for finding what makes it slow.
+    { const tot = Math.round(performance.now() - T0), sb = document.getElementById('syncbox');
+      window.AMS_SPEED = `Last screen ${(tot / 1000).toFixed(2)} s${colMod ? ` · reading ${(colMod.SPEED.read / 1000).toFixed(2)} s · ORs moved ${colMod.SPEED.moved}` : ''}`;
+      { const el = document.getElementById('ams-speed'); if (el) el.textContent = window.AMS_SPEED; else if (sb) sb.insertAdjacentHTML('beforeend', `<small id="ams-speed" style="display:block;margin-top:4px;color:#7a869a">${window.AMS_SPEED}</small>`); } }
     return;
   }
   LASTPART = 'setup';
