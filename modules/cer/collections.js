@@ -12,7 +12,7 @@
 //                                 remittances[{ date, collectorId, reportId, reportNo, amount }] }
 //                id 'nyr|<officerId>|<fund>' (pending: true) holds the deposits and remittances not yet reported.
 //   cer_settings 'funds|<lguId>' { list }  the auditee's funds (General Fund, Special Education Fund, Trust Fund, plus any added)
-import { store, newId, emitChange, dataV, savesSince } from '../../js/store.js';
+import { store, newId, emitChange, dataV } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { FORMS, fixBrgyForm, hasRole, isAuditor, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, personKey, samePerson } from './cer.js';
 import { loadForms, FORM_SHORT, exportXlsx, rangesText, mergeRanges, bookletUnused, countRanges, loadXlsx, excelDate, faceOf as faceOfBk, MV_FORMS, subtractRanges } from './forms.js';
@@ -567,14 +567,9 @@ async function crossFundFix(f, refs, lguId) {
 export async function collectionsView(ctx) {
   const { refs, q } = ctx;
   // The records read once and kept while nothing is saved or synced (moving from one RCD to another reads nothing again).
-  // While encoding (light redraws): the saves since then are added to the records already read, nothing is read again.
-  let f; const sv = FC.f && LIGHT && FC.v !== dataV() ? savesSince(FC.v) : null;
+  let f;
   if (FC.f && FC.v === dataV()) f = FC.f;
-  else if (sv && sv.every((x) => x.table === 'cer_ors' || x.table === 'cer_reports')) {
-    f = FC.f; const ors = new Map(f.ors.map((x) => [x.id, x])), reps = new Map(f.reports.map((x) => [x.id, x]));
-    sv.forEach((x) => { const m = x.table === 'cer_ors' ? ors : reps; if (x.deleted) m.delete(x.id); else m.set(x.id, { id: x.id, ...x.data }); });
-    f.ors = [...ors.values()]; f.reports = tagSameDay([...reps.values()].map(({ sameDay, ...r }) => r)); FC.v = dataV();
-  } else { const v0 = dataV(); f = await loadForms(); f.reports = tagSameDay((await store.list('cer_reports')).map(flat)); FC.f = v0 === dataV() ? f : null; FC.v = v0; }
+  else { const v0 = dataV(); f = await loadForms(); f.reports = tagSameDay((await store.list('cer_reports')).map(flat)); FC.f = v0 === dataV() ? f : null; FC.v = v0; }
   if (CHK.v !== dataV()) { CHK.v = dataV(); CHK.ov.clear(); CHK.lo.clear(); }
   BKS = f.booklets;
   const crumb = 'Collections & Deposits';
