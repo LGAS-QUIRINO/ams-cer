@@ -1131,3 +1131,4 @@ body.rp-printing #cer-print .rp-brs tr.rp-scr{display:none}
 .cd-sortrow .cd-sortsep{width:10px}
 
 .cer-selbar .sb-fund{min-width:220px}
+.cd-stale{display:flex; align-items:center; gap:10px; justify-content:space-between; margin-bottom:8px}

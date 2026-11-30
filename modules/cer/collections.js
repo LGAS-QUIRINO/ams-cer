@@ -120,7 +120,12 @@ const DEPSHOW = { v: 'all' };
 const REM = { key: '', i: -1, date: '', mode: 'type', find: '' };   // the typed remittance being edited (by report) and the last date typed
 const KSEL = {};   // the report type shown per officer (SCD / RCD or SCR), remembered while the app is open
 const KIND_PICK = { SCD: 'SCD – Collections and Deposits', RCD: 'RCD – Collections and Deposits', SCR: 'SCR – Collections and Remittances' };   // deposits register: all of the officer, or the selected report
-const go = (params) => { const q = new URLSearchParams(location.hash.split('?')[1] || ''); Object.entries(params).forEach(([k, v]) => (v ? q.set(k, v) : q.delete(k))); location.hash = location.hash.split('?')[0] + '?' + q.toString(); };
+// Light redraw while encoding (ORs, an LO's remittance lines): after a save from the entry line the checks are not worked
+// out again (series checks, Already presented, ⚠, the summary boxes) until Refresh, or another RCD / tab / officer is opened.
+let LIGHT = null;      // the officer being encoded (set by a save from the entry line)
+let LIGHTNOW = false;  // this redraw is light
+const lightOn = (o) => { LIGHT = o.id; };
+const go = (params) => { LIGHT = null;  const q = new URLSearchParams(location.hash.split('?')[1] || ''); Object.entries(params).forEach(([k, v]) => (v ? q.set(k, v) : q.delete(k))); location.hash = location.hash.split('?')[0] + '?' + q.toString(); };
 
 // Kept between screen refreshes (each save redraws the screen).
 // One section open at a time (opening one folds the others); Collections is open to start.
@@ -296,7 +301,7 @@ export function orphanShell(f, r) {
   if (f._shellUse.has(r.id)) return false;
   return !(f.ors || []).some((x) => x.reportId === r.id) && !(r.deposits || []).some((d) => !d.fromLO);
 }
-export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
+export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = false) {
   if (f.booklets) BKS = f.booklets;
   const kinds = kindsOf(lgu);
   const ors = f.ors.filter((x) => x.officerId === o.id);
@@ -425,7 +430,7 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null) {
     // Each deposit / remittance with its own OR series: the ORs encoded in it (by form), those dated before the last cash exam,
     // and the numbers of the officer's booklets not encoded; the amount is checked against them.
     fig.serOf = new Map();
-    (rec?.deposits || []).filter((d) => d.from).forEach((d) => {
+    (rec?.deposits || []).filter((d) => d.from && !light).forEach((d) => {
       const a = +d.from, z = +(d.to || d.from); if (!(a > 0) || z < a || z - a > 5000) return;
       const ins = ors.filter((x) => x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
       const tot = r2(ins.reduce((n, x) => n + rawAmt(x), 0)), ctc = r2(ins.filter((x) => isCtc(x.form)).reduce((n, x) => n + rawAmt(x), 0)), beg = r2(ins.filter((x) => x.beg).reduce((n, x) => n + rawAmt(x), 0));
@@ -582,11 +587,12 @@ export async function collectionsView(ctx) {
 
   const o = exam.o;
   const funds = fundsOf(f, audit.lguId);
-  let fig = figuresOf(f, o, funds, audit.countDate, lgu, exam);
+  LIGHTNOW = LIGHT === o.id; if (!LIGHTNOW) LIGHT = null;
+  let fig = figuresOf(f, o, funds, audit.countDate, lgu, exam, LIGHTNOW);
   // Records dated on or before a submitted report go into it (e.g. ORs encoded after the SCD was added).
   SHELL_LINES = new Map(); f.reports.forEach((r) => (r.remittances || []).filter((m) => !m.fromCol && m.reportId).forEach((m) => { const l = SHELL_LINES.get(m.reportId) || []; l.push(m); SHELL_LINES.set(m.reportId, l); }));
-  if (canEncode(refs) && misplaced(fig)) { await sweepChains(f, fig, refs); return collectionsView(ctx); }
-  if (canEncode(refs) && !isBrgy(lgu) && await crossFundFix(f, refs, audit.lguId)) return collectionsView(ctx);
+  if (!LIGHTNOW && canEncode(refs) && misplaced(fig)) { await sweepChains(f, fig, refs); return collectionsView(ctx); }
+  if (!LIGHTNOW && canEncode(refs) && !isBrgy(lgu) && await crossFundFix(f, refs, audit.lguId)) return collectionsView(ctx);
   const isLO = (exam.functions || []).includes('liquidating');
   LO_REMS = isLO ? Object.values(fig.chains).flatMap((ch) => ch.figs).flatMap((g) => (g.rec?.remittances || []).map((m) => ({ id: g.id, rec: g.rec, kind: g.kind, m }))) : [];
   const allForms = [...new Set([...((exam.forms || []).length ? exam.forms : f.ors.filter((x) => x.officerId === o.id).map((x) => x.form)), ...(f.booklets.some((b) => b.officerId === o.id && b.form === 'cashbn') ? ['cashbn'] : [])].map((k) => fixBrgyForm(lgu, k)))];
@@ -624,7 +630,7 @@ export async function collectionsView(ctx) {
     realIds.length ? `<optgroup label="Submitted ${usedKinds.join(' / ')}">${realIds.map((id) => fig.byId[id]).sort((a, b) => String(b.rec.date).localeCompare(String(a.rec.date))).map((g) => `<option value="${esc(g.id)}" ${g.id === selId ? 'selected' : ''}>${esc(label(g))}</option>`).join('')}</optgroup>` : ''].join('');
   // Parts 1–3 as tabs in one row: the chosen part shows below; the summary under them always stays.
   const tabs = (list) => { const on = list.find(([k]) => OPEN[k])?.[0] || 'col';
-    return `<div class="cd-tabs" role="tablist">${list.map(([k, t, sub], i) => `<button type="button" role="tab" class="cd-tab ${k === on ? 'on' : ''}" data-tab="${k}" aria-selected="${k === on}" aria-controls="cd-pane-${k}"><span class="cd-num">${i + 1}</span><span class="cd-tabt"><b>${t}</b><span class="cd-sub">${sub}</span></span></button>`).join('')}</div></div>
+    return `${LIGHTNOW ? '<div class="cd-info cd-stale">Checks not updated since your last entry (ORs agree, Already presented, ⚠, the summary). <button class="btn sm primary" type="button" id="cd-refresh">Refresh</button></div>' : ''}<div class="cd-tabs" role="tablist">${list.map(([k, t, sub], i) => `<button type="button" role="tab" class="cd-tab ${k === on ? 'on' : ''}" data-tab="${k}" aria-selected="${k === on}" aria-controls="cd-pane-${k}"><span class="cd-num">${i + 1}</span><span class="cd-tabt"><b>${t}</b><span class="cd-sub">${sub}</span></span></button>`).join('')}</div></div>
       ${list.map(([k, , , inner]) => `<section class="panel cd-pane" id="cd-pane-${k}" role="tabpanel" ${k === on ? '' : 'hidden'}><div class="cd-body">${inner}</div></section>`).join('')}`; };
   const acc = (key, title, sub, inner) => `<details class="panel cd-acc" data-acc="${key}" ${OPEN[key] ? 'open' : ''}><summary><span class="cd-num">${{ rep: 1, col: 2, dep: 3 }[key]}</span><b>${title}</b><span class="cd-sub">${sub}</span></summary><div class="cd-body">${inner}</div></details>`;
 
@@ -729,7 +735,7 @@ export async function collectionsView(ctx) {
   const loOnly = isLO && !forms.length;
   // ⚠ exactly when a line of "In this RCD" has a Check that is not green (ORs not encoded, amount differs, not in the Forms
   // Register, range to check). A line with no OR range: its report's collections not yet encoded, or its lines added up differ.
-  const loChk = (g) => {
+  const loChk = (g) => { if (LIGHTNOW) return false;
     if (!loOnly) return false;
     const rems = (g.rec?.remittances || []).filter((m) => m.collectorId);
     if (rems.some((m) => /p-flag|p-bad/.test(remCheck(f, m, g.id)))) return true;
@@ -738,7 +744,7 @@ export async function collectionsView(ctx) {
   };
   // Overstated: the RCD reports more than it should (pieces already presented, or cancelled ones counted). A finding, not
   // work to do: a red tag beside the RCD No., the details on hover; the list order does not change.
-  const ovTag = (g) => { if (g.pending || isRem) return ''; const R = seriesOf(f, o, exam, g, K, !!exam.remitToLO, exam.records === 'cashbook'); if (!R.lgSer) return '';
+  const ovTag = (g) => { if (LIGHTNOW || g.pending || isRem) return ''; const R = seriesOf(f, o, exam, g, K, !!exam.remitToLO, exam.records === 'cashbook'); if (!R.lgSer) return '';
     const ov = r2(R.perTot - R.shouldTot); if (ov <= 0.004) return '';
     const fl = (x) => (x.fk ? remFormName(x.fk) + ' ' : ''), pr = R.sers.flatMap((x) => x.prev.map((p) => `· ${fl(x)}${p.nums} · ${p.rep} · ${p.noAmt ? 'not encoded' : '₱' + money(p.amt)}`)), cx = R.sers.filter((x) => x.cx.amt > 0.004).map((x) => `· ${fl(x)}${x.cx.nums} · ₱${money(x.cx.amt)}`);
     const tip = [...(pr.length ? [`₱${money(R.prevTot)} already presented:`, ...pr] : []), ...(cx.length ? [`₱${money(R.cxTot)} cancelled (no collection):`, ...cx] : []), `Reports ₱${money(R.perTot)} · should be ₱${money(R.shouldTot)}`].join('\n');
@@ -921,7 +927,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   // Remitted to the LO, an RCD with its OR Range: one remittance per range row (its form and series listed, not typed); the
   // amount starts at that series' collections, corrected when the hard copy differs; each line checked against its ORs.
   // The series as encoded: the LO's lines when she recorded them with their series, else the RCD's OR Range.
-  const { loSer, lgSer, serRec, serSrc, sers, prevTot, cxTot, hasCx, hasPrev, perTot, shouldTot, mineTot } = seriesOf(f, o, exam, cur, K, toLO, cbook);
+  const { loSer, lgSer, serRec, serSrc, sers, prevTot, cxTot, hasCx, hasPrev, perTot, shouldTot, mineTot } = LIGHTNOW ? { ...seriesOf(f, o, exam, { ...cur, rec: { ...cur.rec, deposits: [], ranges: [] } }, K, toLO, cbook), lgSer: toLO && !cur.pending && !cbook && (hasRange(cur) || (cur.rec?.deposits || []).some((d) => d.fromLO && d.from)) } : seriesOf(f, o, exam, cur, K, toLO, cbook);
   const presTxt = JSON.stringify(sers.flatMap((x) => x.prev.map((g) => `${x.fk ? remFormName(x.fk) + ' ' : ''}${g.nums} · ${g.rep} · ${g.noAmt ? 'not encoded' : '₱' + money(g.amt)}`)));
   const cxTxt = JSON.stringify(sers.filter((x) => x.cx.amt > 0.004).map((x) => `${x.fk ? remFormName(x.fk) + ' ' : ''}${x.cx.nums} · ₱${money(x.cx.amt)}`));
   const serOfDep = (d) => sers.find((x) => d.from && +d.from === x.a && sameF(d.form || x.fk, x.fk)) || sers.find((x) => d.from && +d.from >= x.a && +d.from <= x.z) || null;
@@ -963,7 +969,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
     return `${esc(g.rep)} <span class="dim">(${esc([who ? `of ${who}` : 'not in this list', rr?.fund, rr?.date ? fmtDate(rr.date) : ''].filter(Boolean).join(' · '))})</span>${isAuditor(refs) ? ` <button class="btn sm" type="button" data-rmrcd="${esc(g.rid)}">Remove it, keep its ORs</button>` : ''}`; };
   // Already presented (another RCD, or the last cash exam): Per RCD (the series as written), Already presented, Should be; the ORs
   // encoded in this RCD against Should be; the remittance against Should be (painted below).
-  const serBreak = lgSer ? `<div class="cd-serbd" id="cd-serbd" data-tot="${hasPrev ? shouldTot : serTot}" data-this="${hasPrev ? 1 : ''}" data-pres="${esc(prevTot > 0.004 || sers.some((x) => x.prev.length) ? presTxt : '')}" data-prestot="${prevTot}" data-cx="${esc(hasCx ? cxTxt : '')}" data-cxtot="${cxTot}" data-who="${esc(o.name)}" data-lo="${r2((cur.rec?.deposits || []).filter((d) => d.fromLO).reduce((t, d) => t + (+d.amount || 0), 0))}"><div class="cd-serbdh"><b>Series of the RCD</b> <span class="dim">(${hasPrev ? 'as written on the RCD; the remittance is one amount for the RCD' : 'collections encoded; the remittance is one amount for the RCD'})</span></div>
+  const serBreak = LIGHTNOW ? '' : lgSer ? `<div class="cd-serbd" id="cd-serbd" data-tot="${hasPrev ? shouldTot : serTot}" data-this="${hasPrev ? 1 : ''}" data-pres="${esc(prevTot > 0.004 || sers.some((x) => x.prev.length) ? presTxt : '')}" data-prestot="${prevTot}" data-cx="${esc(hasCx ? cxTxt : '')}" data-cxtot="${cxTot}" data-who="${esc(o.name)}" data-lo="${r2((cur.rec?.deposits || []).filter((d) => d.fromLO).reduce((t, d) => t + (+d.amount || 0), 0))}"><div class="cd-serbdh"><b>Series of the RCD</b> <span class="dim">(${hasPrev ? 'as written on the RCD; the remittance is one amount for the RCD' : 'collections encoded; the remittance is one amount for the RCD'})</span></div>
       ${hasPrev ? `<table class="af-reg cd-sertbl"><thead><tr><th scope="col">Series</th><th scope="col" class="r">Per RCD</th><th scope="col" class="r">Already presented</th>${hasCx ? '<th scope="col" class="r">Cancelled</th>' : ''}<th scope="col" class="r">Should be</th></tr></thead>
         <tbody>${sers.map((x) => `<tr><td class="mono">${esc(x.label)}</td><td class="r">${money(x.perRcd)}</td>
           <td class="r">${x.prev.length ? `<b>${money(x.prevAmt)}</b>${x.prev.map((g) => `<small class="cd-prevn">${esc(g.nums)} · ${presRep(g)}${g.noAmt ? ' · not encoded' : ` · ${money(g.amt)}`}</small>`).join('')}` : '<span class="dim">—</span>'}</td>${hasCx ? `<td class="r">${x.cx.amt > 0.004 ? `<b>${money(x.cx.amt)}</b><small class="cd-prevn">${esc(x.cx.nums)}</small>` : '<span class="dim">—</span>'}</td>` : ''}<td class="r">${money(x.should)}</td></tr>`).join('')}</tbody>
@@ -1033,7 +1039,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
         return [...serL, ...nib].map((t) => `<p class="cd-serchk">⚠ ${esc(t)}</p>`).join('');
       })()}${(() => {
         // Liquidating Officer: the collectors' lines with numbers already presented, together (her RCD carries their error).
-        if (!isLO || cur.pending) return '';
+        if (LIGHTNOW || !isLO || cur.pending) return '';
         const ps = (cur.rec?.remittances || []).map((m) => ({ m, pa: presentedAll(f, m, cur.id) })).filter((x) => x.pa);
         if (!ps.length) return '';
         const pr = ps.filter((x) => x.pa.parts.some((p) => !p.cx)), cs = ps.filter((x) => x.pa.cx);
@@ -1112,7 +1118,8 @@ function wireAll(c) {
     for (const sh of shs) await store.save('cer_reports', sh.id, strip(sh), by(refs), { deleted: true, quiet: true });
     toast('Remittance removed.', 'ok'); emitChange('local');
   }; });
-  $$('.cd-tab').forEach((t) => { t.onclick = () => {
+  { const rb = $('#cd-refresh'); if (rb) rb.onclick = () => { LIGHT = null; emitChange('local'); }; }
+  $$('.cd-tab').forEach((t) => { t.onclick = () => { if (LIGHT) { LIGHT = null; setTimeout(() => emitChange('local'), 0); }
     Object.keys(OPEN).forEach((k) => { OPEN[k] = k === t.dataset.tab; });
     $$('.cd-tab').forEach((x) => { const on = x === t; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); $('#cd-pane-' + x.dataset.tab).hidden = !on; });
     const sp = $('#cd-sumpanel'); if (sp) sp.hidden = t.dataset.tab === 'rep';
@@ -1356,7 +1363,7 @@ function wireAll(c) {
       if (JSON.stringify(want) !== JSON.stringify(have) || JSON.stringify(sh.rangeForms || []) !== JSON.stringify(want.rangeForms)) { Object.assign(sh, want); await store.save('cer_reports', sh.id, { ...strip(sh), ...want }, by(refs), { quiet: true }); }
     }
   };
-  const saveRems = async (list, quiet) => {
+  const saveRems = async (list, quiet) => { lightOn(o);
     const was = typedNow();
     for (const m of list) {
       if (was.some((w) => w.collectorId === m.collectorId && w.date === m.date && Math.abs(w.amount - m.amount) < 0.005 && String(w.from || '') === String(m.from || ''))) continue;
@@ -1716,7 +1723,7 @@ function wireAll(c) {
       const rec = { lguId: audit.lguId, officerId: o.id, form, bookletId: bk ? bk.id : '', serial: a, serialTo: z, range: true, date, status: 'issued', items: [{ p: 'Collections (by OR range)', amt: r2(tot) }], amount: r2(tot), fund: c.curFund,
         reportId: c.cur.pending || hasRange(c.cur) ? placeIn(c.fig.chains[c.curKey], date, a, form) : c.selId, ...(cx.length ? { cancelledNos: cx } : {}), ...(beg ? { beg: true } : {}) };
       Object.assign(LASTC, { date, rgNext: String(z + 1) });
-      await store.save('cer_ors', newId('ceror'), rec, by(refs));
+      lightOn(o); await store.save('cer_ors', newId('ceror'), rec, by(refs));
       toast(`${a}–${z} saved${beg ? ' (before the period: in the beginning balance)' : ''}.`, 'ok');
       setTimeout(() => { const el = $('#rg-to'); if (el) el.focus(); }, 80);
     };
@@ -1766,7 +1773,7 @@ function wireAll(c) {
           const rec = { lguId: audit.lguId, officerId: o.id, form, bookletId: b ? b.id : '', serial: n, date, status: cxd ? 'cancelled' : 'issued', items: cxd ? [] : [{ p, amt: fv }], amount: cxd ? 0 : fv, fund: c.curFund,
             reportId: c.cur.pending || hasRange(c.cur) ? placeIn(c.fig.chains[c.curKey], date, n, form) : c.selId,
             ...(begOr(f, { date, serial: n, bookletId: b ? b.id : '', officerId: o.id, form }, lx, br) ? { beg: true } : {}) };
-          await store.save('cer_ors', newId('ceror'), rec, by(refs), { quiet: true });
+          lightOn(o); await store.save('cer_ors', newId('ceror'), rec, by(refs), { quiet: true });
           if (!cxd) { q++; tot += fv; }
         }
         const last = bkAt(r.z);
@@ -1806,7 +1813,7 @@ function wireAll(c) {
       $('#bn-enter').disabled = true;
       try {
         Object.assign(LASTC, { date, bnBk: b.id, bnPart: p, form: 'cashbn' });
-        await store.save('cer_ors', newId('ceror'), rec, by(refs));
+        lightOn(o); await store.save('cer_ors', newId('ceror'), rec, by(refs));
         toast(`BN. ${b.bn} · ${q} pcs · ₱${money(amt)} saved.`, 'ok');
         setTimeout(() => { const el = $('#bn-date'); if (el) el.focus(); }, 80);
       } finally { const btn = $('#bn-enter'); if (btn) btn.disabled = false; }
@@ -1864,7 +1871,7 @@ function wireAll(c) {
     $('#cd-skipc').onclick = async () => {
       if (!dateIn.value) return bad('Enter the date of collection first.');
       if (gap.length > 100) return bad('That is more than 100 numbers. Check the OR No.');
-      for (const s of gap) await store.save('cer_ors', newId('ceror'), orData(c, b, s, dateIn.value, 'cancelled', []), by(refs), { quiet: true });
+      for (const s of gap) lightOn(o); await store.save('cer_ors', newId('ceror'), orData(c, b, s, dateIn.value, 'cancelled', []), by(refs), { quiet: true });
       Object.assign(LASTC, { serial: n, date: dateIn.value, form: $('#cd-form').value, bookletId: b.id, focus: 'or' });
       emitChange('local'); toast(`${gap.length} OR${gap.length > 1 ? 's' : ''} encoded as Cancelled.`, 'ok');
     };
@@ -1901,7 +1908,7 @@ function wireAll(c) {
         else next = n + 1;
       }
       Object.assign(LASTC, { form, bookletId: nextBk, serial: next, date, focus: 'date', goMiss: !!c.rMode });   // an RCD with a range: the next number not yet encoded
-      await store.save('cer_ors', newId('ceror'), orData(c, b, n, date, st, items), by(refs));
+      lightOn(o); await store.save('cer_ors', newId('ceror'), orData(c, b, n, date, st, items), by(refs));
       toast(`OR ${n} saved.`, 'ok');
     } finally { enter.disabled = false; }
   };
@@ -2037,7 +2044,7 @@ const repBefore = (r, own) => { if (!r || r.pending) return false; if (!own || o
 function presentedEarlier(m, ownId) { const own = (LO_REMS.find((x) => x.id === ownId) || {}).rec; return presentedIn(m, ownId).filter((h) => repBefore(h.rec, own)); }
 const presentedText = (hits) => hits.map((h) => `${h.a === h.z ? h.a : `${h.a}–${h.z}`} in ${repName(h.rec, h.kind || 'RCD')}`).join('; ');
 // The collector's RCD of the line is credited to bank: tagged (in her RCD, deposited by the bank credit; not in her SAAF).
-function remCheck(f, m, ownId) { return remCheck0(f, m, ownId) + (m && m.bkLO ? ` <span class="pill p-part" title="${esc(`The collector's RCD${m.bkNo ? ' No. ' + m.bkNo : ''} is credited to bank: counted here as received and credited to bank on the same date (not in the undeposited, not in the SAAF).`)}">Credited to bank</span>` : ''); }
+function remCheck(f, m, ownId) { if (LIGHTNOW) return '<span class="dim" title="Refresh to check">…</span>'; return remCheck0(f, m, ownId) + (m && m.bkLO ? ` <span class="pill p-part" title="${esc(`The collector's RCD${m.bkNo ? ' No. ' + m.bkNo : ''} is credited to bank: counted here as received and credited to bank on the same date (not in the undeposited, not in the SAAF).`)}">Credited to bank</span>` : ''); }
 // A Liquidating Officer's line (one series): the numbers of it already presented, together: in another RCD of this LO, at the
 // last cash exam (beginning booklet, not encoded), or ORs in another of the collector's RCDs (not the one it goes with).
 // { rs (merged), parts [{ rs, where, amt (null: not valued) }], amt, should }; null when none.
