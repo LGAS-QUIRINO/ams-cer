@@ -3,7 +3,7 @@
 import { CONFIG } from './config.js';
 import { db } from './db.js';
 import { call } from './api.js';
-import { emitChange, bumpData } from './store.js';
+import { emitChange, bumpData, cachePut, cacheDel } from './store.js';
 import { auth } from './auth.js';
 
 export const syncState = { status: 'idle', pending: 0, message: '', problems: [], lastSync: null };
@@ -23,7 +23,7 @@ async function doSync() {
   await refreshPending();
   if (!navigator.onLine) { publish({ status: 'offline', message: '' }); return []; }
   publish({ status: 'syncing', message: '', problems: [] });
-  let changed = false;
+  let changed = false, own = false;   // changed: others' updates (wait for Refresh); own: this device's records came back changed
   const problems = [];
 
   // Sent in batches: the database (Apps Script) stops a run after 6 minutes, so a long list of changes is sent 50 at a time,
@@ -41,20 +41,20 @@ async function doSync() {
           // The database only confirms this device's own save: nothing on screen changes, so no redraw.
           const local = await db.get('records', [r.table, r.id]);
           const same = local && JSON.stringify(local.data) === JSON.stringify(r.record.data) && !!local.deleted === !!r.record.deleted;
-          await db.del('outbox', [r.table, r.id]); await db.put('records', { table: r.table, ...r.record, pending: false });   // sent: same data, nothing to read again
-          if (!same) changed = true;
+          await db.del('outbox', [r.table, r.id]); const rec = { table: r.table, ...r.record, pending: false }; await db.put('records', rec);   // sent: same data, nothing to read again
+          if (!same) { cachePut(r.table, rec); own = true; }
         } else if (still) { still.baseVersion = r.record.version; await db.put('outbox', still); }
         continue;
       }
       // Not saved: show the database copy again (the one sent back, else the copy kept before the change) and say why.
       const local = await db.get('records', [r.table, r.id]), what = whatOf(r.table, (local && local.data) || (sent && sent.data));
       await db.del('outbox', [r.table, r.id]);
-      if (r.record) await db.put('records', { table: r.table, ...r.record, pending: false });
-      else if (sent && sent.base) await db.put('records', { table: r.table, id: r.id, ...sent.base, pending: false });
-      else if (local && local.version === 0) await db.del('records', [r.table, r.id]);
+      if (r.record) { const rec = { table: r.table, ...r.record, pending: false }; await db.put('records', rec); cachePut(r.table, rec); }
+      else if (sent && sent.base) { const rec = { table: r.table, id: r.id, ...sent.base, pending: false }; await db.put('records', rec); cachePut(r.table, rec); }
+      else if (local && local.version === 0) { await db.del('records', [r.table, r.id]); cacheDel(r.table, r.id); }
       bumpData();
       problems.push(`${what}: ${r.status === 'conflict' ? `${r.record && r.record.updatedBy ? r.record.updatedBy : 'Someone else'} saved this first, so your change was not saved.` : `not saved. ${r.error}`} The copy in the database is shown again.`);
-      changed = true;
+      own = true;
     }
     await refreshPending();
   }
@@ -67,11 +67,12 @@ async function doSync() {
       if (queued.has(table + '|' + rec.id)) continue;           // this device's unsent change wins until it is sent
       const local = await db.get('records', [table, rec.id]);
       if (local && !local.pending && local.version === rec.version) continue;
-      await db.put('records', { table, ...rec, pending: false }); bumpData();
+      await db.put('records', { table, ...rec, pending: false });   // kept in storage: shown after Refresh
       changed = true;
     }
   }
   await db.put('meta', new Date(new Date(res.serverTime).getTime() - 5000).toISOString(), 'lastSync');
+  if (own) emitChange('sync-own');
   if (changed) emitChange('sync');
   await refreshPending();
   fails = 0;

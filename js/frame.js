@@ -19,6 +19,8 @@ const ICONS = {
 };
 const icon = (k) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[k] || ICONS.grid}</svg>`;
 
+// Others' updates received since the last Refresh (shown beside the Refresh button).
+export const UPD = { on: false };
 export function syncBox(st = syncState) {
   if (DEMO) return '<div class="syncbox" id="syncbox"><b><i class="warn"></i>Demo Mode</b><br>Saved in this browser only.</div>';
   const n = st.pending || 0;
@@ -45,6 +47,7 @@ export function moduleFrame({ title, items, active, crumb, me, roleText, body, s
     </aside>
     <div class="mmain">
       <header class="mtop"><span class="crumb">${esc(crumb)}</span>${scopeSelect('m-scope', 'in-top')}${/^#\/cer\//.test(location.hash) ? cycleSelect('m-cycle', 'in-top') : ''}
+        <span class="mrefresh"><button class="btn sm" type="button" id="m-refresh" title="Check for updates, then read and check everything again">⟳ Refresh</button>${UPD.on ? '<span class="pill p-flag" id="m-upd">New updates from others</span>' : ''}</span>
         <div class="mwho"><div class="av">${esc(ini)}</div><div><b>${esc(name)}</b><small>${esc(roleText)}</small></div>
           <button class="btn" type="button" id="m-signout">Sign Out</button></div></header>
       ${sub !== undefined ? (sub ? `<div class="cer-selbar">${sub}</div>` : '') : /^#\/cer\/(?!setup($|\?(?!a=)))/.test(location.hash) && pickChip() ? `<div class="cer-pickbar">${pickChip()}</div>` : ''}

@@ -122,6 +122,7 @@ const KSEL = {};   // the report type shown per officer (SCD / RCD or SCR), reme
 const KIND_PICK = { SCD: 'SCD – Collections and Deposits', RCD: 'RCD – Collections and Deposits', SCR: 'SCR – Collections and Remittances' };   // deposits register: all of the officer, or the selected report
 // Light redraw while encoding (ORs, an LO's remittance lines): after a save from the entry line the checks are not worked
 // out again (series checks, Already presented, ⚠, the summary boxes) until Refresh, or another RCD / tab / officer is opened.
+window.addEventListener('ams-refreshed', () => { LIGHT = null; FC.f = null; FC.v = -1; CHK.v = -1; });
 const FC = { v: -1, f: null };                       // records read for Collections, at data version v
 const CHK = { v: -1, ov: new Map(), lo: new Map() };   // each RCD's ⚠ (Overstated, needs checking), at data version v
 let LIGHT = null;      // the officer being encoded (set by a save from the entry line)
@@ -1130,7 +1131,7 @@ function wireAll(c) {
     for (const sh of shs) await store.save('cer_reports', sh.id, strip(sh), by(refs), { deleted: true, quiet: true });
     toast('Remittance removed.', 'ok'); emitChange('local');
   }; });
-  { const rb = $('#cd-refresh'); if (rb) rb.onclick = () => { LIGHT = null; emitChange('local'); }; }
+  { const rb = $('#cd-refresh'); if (rb) rb.onclick = () => window.dispatchEvent(new Event('ams-refresh-request')); }
   $$('.cd-tab').forEach((t) => { t.onclick = () => { if (LIGHT) { LIGHT = null; setTimeout(() => emitChange('local'), 0); }
     Object.keys(OPEN).forEach((k) => { OPEN[k] = k === t.dataset.tab; });
     $$('.cd-tab').forEach((x) => { const on = x === t; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); $('#cd-pane-' + x.dataset.tab).hidden = !on; });

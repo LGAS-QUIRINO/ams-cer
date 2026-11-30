@@ -310,3 +310,8 @@ details.acc[open] > summary .acc-s{visibility:hidden}
 .cer-pick b { color: var(--navy, #16325c) }
 .cer-pick a { font-size: 13px }
 @media print { .cer-pickbar { display: none } }
+.mrefresh{display:flex; align-items:center; gap:8px; margin-left:auto; margin-right:12px}
+.ams-refreshing{position:fixed; inset:0; z-index:200; background:rgba(15,30,60,.28); display:flex; align-items:center; justify-content:center}
+.ams-refreshing>div{background:#fff; border-radius:12px; padding:18px 24px; box-shadow:0 10px 30px rgba(0,0,0,.2); max-width:360px; text-align:center}
+.ams-refreshing b{display:block; font-size:16px; color:#0b2a6b; margin-bottom:6px}
+.ams-refreshing small{color:#5b6b84}

@@ -17,6 +17,12 @@ export const bumpData = () => { V++; };
 const SAVES = [];
 export const savesSince = (v) => { if (v >= V) return []; const out = SAVES.filter((x) => x.v > v); return out.length === V - v ? out : null; };
 export const emitChange = (src) => listeners.forEach((fn) => fn(src));
+// The records kept in memory, per table, as read at the last Refresh (or first use): screens read from here, not from the
+// device's storage. This device's saves go in at once; others' updates (sync) wait in storage until Refresh.
+const CACHE = new Map();   // table → Map(id → record)
+export const clearCache = () => { CACHE.clear(); V++; };
+export const cachePut = (table, rec) => { const t = CACHE.get(table); if (t) t.set(rec.id, rec); V++; };
+export const cacheDel = (table, id) => { const t = CACHE.get(table); if (t) t.delete(id); V++; };
 
 export const newId = (prefix) => prefix + '-' + (crypto.randomUUID ? crypto.randomUUID().slice(0, 13) : Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
 
@@ -33,8 +39,12 @@ export const store = {
     await put('users', DEMO_ADMIN.id, DEMO_ADMIN, 'setup');
     await db.put('meta', true, 'seeded');
   },
-  async list(table) { return (await db.all('records', table)).filter((r) => !r.deleted); },
-  async get(table, id) { return db.get('records', [table, id]); },
+  async list(table) {
+    let t = CACHE.get(table);
+    if (!t) { const rows = await db.all('records', table); if (!CACHE.has(table)) CACHE.set(table, new Map(rows.map((r) => [r.id, r]))); t = CACHE.get(table); }
+    return [...t.values()].filter((r) => !r.deleted);
+  },
+  async get(table, id) { const t = CACHE.get(table); return t ? t.get(id) : db.get('records', [table, id]); },
   // quiet: true skips the screen refresh (used by imports that save many records; they call emitChange once at the end).
   async save(table, id, data, by = '', { deleted = false, quiet = false } = {}) {
     V++; SAVES.push({ v: V, table, id, data, deleted }); if (SAVES.length > 500) SAVES.shift();
@@ -42,7 +52,7 @@ export const store = {
     const now = new Date().toISOString();
     if (DEMO) {
       const rec = { table, id, version: (cur ? cur.version : 0) + 1, updatedAt: now, updatedBy: by, deleted, data, pending: false };
-      await db.put('records', rec); if (!quiet) emitChange('local'); return rec;
+      await db.put('records', rec); { const t = CACHE.get(table); if (t) t.set(id, rec); } if (!quiet) emitChange('local'); return rec;
     }
     const queued = await db.get('outbox', [table, id]);
     const baseVersion = queued ? queued.baseVersion : cur ? cur.version : 0;
@@ -50,12 +60,12 @@ export const store = {
     const base = queued ? queued.base || null : cur && !cur.pending ? { version: cur.version, updatedAt: cur.updatedAt, updatedBy: cur.updatedBy, deleted: !!cur.deleted, data: cur.data } : null;
     await db.put('outbox', { table, id, baseVersion, data, deleted, queuedAt: now, base });
     const rec = { table, id, version: cur ? cur.version : 0, updatedAt: now, updatedBy: cur ? cur.updatedBy : '', deleted, data, pending: true };
-    await db.put('records', rec);
+    await db.put('records', rec); { const t = CACHE.get(table); if (t) t.set(id, rec); }
     if (!quiet) emitChange('local');
     window.dispatchEvent(new Event('outbox-changed'));
     return rec;
   },
-  async wipe() { await db.clear('records'); await db.clear('outbox'); await db.del('meta', 'lastSync'); }
+  async wipe() { CACHE.clear(); await db.clear('records'); await db.clear('outbox'); await db.del('meta', 'lastSync'); }
 };
 
 // Everything the screens need at once, with quick look-ups by ID.

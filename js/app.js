@@ -1,7 +1,8 @@
 // Start-up and screen router: login → dashboard → Admin screens.
 import { DEMO } from './config.js';
 import { auth } from './auth.js';
-import { store, loadRefs, onChange } from './store.js';
+import { store, loadRefs, onChange, clearCache } from './store.js';
+import { UPD } from './frame.js';
 import { startSync, syncNow, syncState } from './sync.js';
 import { $, toast, bottomBand } from './ui.js';
 import { loginHtml } from './views/login.js';
@@ -223,7 +224,32 @@ async function syncRedraw() {
   putScrolls(sc);
   if (focus) { const el = document.getElementById(focus.id); if (el) { el.focus({ preventScroll: true }); try { if (focus.start !== null && focus.start !== undefined) el.setSelectionRange(focus.start, focus.end); } catch (e) { /* not a text field */ } } }
 }
-onChange((src) => (src === 'sync' ? syncRedraw() : render()));
+// Others' updates (sync) do not redraw the screen: they wait until Refresh, with a notice beside the Refresh button. This
+// device's own records coming back changed (refused, or changed by the database) are shown at once.
+function updNote() { const el = document.querySelector('.mrefresh'); if (el && UPD.on && !document.getElementById('m-upd')) el.insertAdjacentHTML('beforeend', '<span class="pill p-flag" id="m-upd">New updates from others</span>'); }
+// The first sync after opening the app is shown at once (the records it brings are the starting point).
+let firstSync = true;
+window.addEventListener('sync-status', (e) => { if (e.detail && (e.detail.status === 'synced' || e.detail.status === 'error')) firstSync = false; });
+onChange((src) => (src === 'sync' ? (firstSync ? (firstSync = false, clearCache(), syncRedraw()) : (UPD.on = true, updNote())) : src === 'sync-own' ? syncRedraw() : render()));
+// Refresh: check for updates (send this device's changes, receive others'), then read and check everything again.
+let refreshing = false;
+async function doRefresh() {
+  if (refreshing) return; refreshing = true;
+  const ov = document.createElement('div'); ov.className = 'ams-refreshing'; ov.setAttribute('role', 'status');
+  ov.innerHTML = '<div><b>Checking for updates…</b><small>Sending your changes and receiving others’, then reading and checking everything again.</small></div>';
+  document.body.appendChild(ov);
+  try {
+    if (!DEMO) { await syncNow(); }
+    ov.querySelector('b').textContent = 'Reading and checking everything…';
+    await new Promise((r) => setTimeout(r, 30));
+    clearCache(); UPD.on = false; window.dispatchEvent(new Event('ams-refreshed'));
+    await render();
+    toast('Up to date.', 'ok');
+  } catch (e) { toast('Could not check for updates. Your work is safe on this device.', 'bad'); }
+  ov.remove(); refreshing = false;
+}
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('#m-refresh')) doRefresh(); });
+window.addEventListener('ams-refresh-request', () => doRefresh());
 window.addEventListener('signed-in', () => enter());
 
 async function start() {
