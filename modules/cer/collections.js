@@ -92,6 +92,12 @@ const OIX = new WeakMap();
 function orIx(f) { let ix = OIX.get(f.ors); if (ix) return ix; const byO = new Map(), byR = new Map();
   f.ors.forEach((x) => { (byO.get(x.officerId) || byO.set(x.officerId, []).get(x.officerId)).push(x); if (x.reportId) (byR.get(x.reportId) || byR.set(x.reportId, []).get(x.reportId)).push(x); });
   ix = { byO, byR }; OIX.set(f.ors, ix); return ix; }
+// The report holding each OR number of an officer ('officer|form|n' and 'officer||n' → report id), worked out once per load.
+const SIX = new WeakMap();
+function orAtIx(f) { let m = SIX.get(f.ors); if (m) return m; m = new Map();
+  f.ors.forEach((x) => { if (x.status === 'cancelled' || x.bnLine || !x.serial) return; const fk = remForm(x.form);
+    for (let n = +x.serial, z = maxSer(x); n <= z && n - x.serial < 5000; n++) { m.set(`${x.officerId}|${fk}|${n}`, x.reportId || ''); m.set(`${x.officerId}||${n}`, x.reportId || ''); } });
+  SIX.set(f.ors, m); return m; }
 const orsOf = (f, officerId) => orIx(f).byO.get(officerId) || [];
 const orsIn = (f, reportId) => orIx(f).byR.get(reportId) || [];
 const pendId = (officerId, kind, fund) => `nyr|${officerId}|${kind}|${fund}`;
@@ -102,7 +108,7 @@ export function colRepOf(f, m, fund) {
   if (!m || !m.collectorId) return null;
   const mine = f.reports.filter((r) => !r.pending && !r.deleted && r.officerId === m.collectorId && (r.fund || '') === (fund || ''));
   const t = m.reportId && mine.find((r) => r.id === m.reportId); if (t) return t;
-  const a = +m.from; if (a > 0) { const h = mine.find((r) => orsIn(f, r.id).some((y) => y.status !== 'cancelled' && !y.bnLine && +y.serial <= a && a <= maxSer(y))); if (h) return h; }
+  const a = +m.from; if (a > 0) { const rid = orAtIx(f).get(`${m.collectorId}||${a}`); const h = rid && mine.find((r) => r.id === rid); if (h) return h; }
   const no = nkNo(m.reportNo), xs = no ? mine.filter((r) => nkNo(r.no) === no) : []; return xs.length === 1 ? xs[0] : null;
 }
 const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
@@ -126,7 +132,8 @@ window.addEventListener('ams-refreshed', () => { LIGHT = null; FC.f = null; FC.v
 // Encoded ORs: the latest 100 lines shown (a long list is slow to draw at every save); Show all, or a search, shows all.
 const ORLIST = { all: '', q: '' };   // all: the list key shown whole; q: the search typed
 // Speed line (temporary): what the last Collections screen spent its time on.
-export const SPEED = { read: 0, moved: 0 };
+export const SPEED = { read: 0, moved: 0, marks: [] };
+let MK = 0; const mk = (label) => { const t = performance.now(); SPEED.marks.push([label, Math.round(t - MK)]); MK = t; };
 const FC = { v: -1, f: null };                       // records read for Collections, at data version v
 const CHK = { v: -1, ov: new Map(), lo: new Map() };   // each RCD's ⚠ (Overstated, needs checking), at data version v
 let LIGHT = null;      // the officer being encoded (set by a save from the entry line)
@@ -493,7 +500,8 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
     const holdsOr = (r, m, fm) => { const a = +m.from; if (!(a > 0)) return false;
       return ors.some((x) => x.reportId === r.id && x.status !== 'cancelled' && !x.bnLine && +x.serial <= a && a <= maxSer(x) && (!fm || remForm(x.form) === fm)); };
     const loTgt = (m) => { if (list.some((r) => r.id === m.reportId)) return m.reportId; if (oldIds.has(m.reportId)) return null;
-      const fm = formOfSer(m), byOr = list.find((r) => holdsOr(r, m, fm)) || list.find((r) => holdsOr(r, m, '')); if (byOr) return byOr.id;
+      const a0 = +m.from, ix = orAtIx(f), r1 = a0 > 0 ? ix.get(`${o.id}|${formOfSer(m)}|${a0}`) : '', r2x = a0 > 0 ? ix.get(`${o.id}||${a0}`) : '';
+      const byOr = (r1 && list.find((r) => r.id === r1)) || (r2x && list.find((r) => r.id === r2x)); if (byOr) return byOr.id;
       const no = nk0(m.reportNo), byNo = no && list.filter((r) => nk0(r.no) === no); return byNo && byNo.length === 1 ? byNo[0].id : pid; };
     const withSide = (r) => { const c0 = clean(r); let ds = myLoAll.filter((m) => loTgt(m) === r.id); const rs = myColAll.filter((m) => colTgt(m) === r.id);
       // Credited to bank: the LO's lines of it are in her RCD only (credited to bank there), not remittances to the LO here.
@@ -578,7 +586,7 @@ export async function collectionsView(ctx) {
   let f;
   if (FC.f && FC.v === dataV()) f = FC.f;
   else { const v0 = dataV(); f = await loadForms(); f.reports = tagSameDay((await store.list('cer_reports')).map(flat)); FC.f = v0 === dataV() ? f : null; FC.v = v0; }
-  SPEED.read = Math.round(performance.now() - T0);
+  SPEED.read = Math.round(performance.now() - T0); SPEED.marks = []; MK = performance.now();
   if (CHK.v !== dataV()) { CHK.v = dataV(); CHK.ov.clear(); CHK.lo.clear(); }
   BKS = f.booklets;
   const crumb = 'Collections & Deposits';
@@ -603,7 +611,8 @@ export async function collectionsView(ctx) {
   const o = exam.o;
   const funds = fundsOf(f, audit.lguId);
   LIGHTNOW = LIGHT === o.id; if (!LIGHTNOW) LIGHT = null;
-  let fig = figuresOf(f, o, funds, audit.countDate, lgu, exam, LIGHTNOW);
+  MK = performance.now();
+  let fig = figuresOf(f, o, funds, audit.countDate, lgu, exam, LIGHTNOW); mk('figures');
   // Records dated on or before a submitted report go into it (e.g. ORs encoded after the SCD was added).
   SHELL_LINES = new Map(); f.reports.forEach((r) => (r.remittances || []).filter((m) => !m.fromCol && m.reportId).forEach((m) => { const l = SHELL_LINES.get(m.reportId) || []; l.push(m); SHELL_LINES.set(m.reportId, l); }));
   if (!LIGHTNOW && canEncode(refs) && misplaced(fig)) { SPEED.moved++; await sweepChains(f, fig, refs); return collectionsView(ctx); }
@@ -795,9 +804,11 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
     : WF ? `<div class="empty"><b>No ${esc(WF)} ${KS0} for this officer.</b>${otherF.length ? otherF.map((g) => `<a href="#" class="cd-link" data-wfund="${esc(g.x)}">${esc(g.x)}: ${g.n} ${K}${g.n === 1 ? '' : 's'}</a>`).join(' · ') + ' · ' : ''}<a href="#" class="cd-link" data-wfund="">All funds</a>${enc ? ` · or press + ${K} to enter one.` : ''}</div>`
     : `<div class="empty"><b>No ${KS0} encoded for this officer yet.</b>${enc ? `Press + ${K} to enter one.` : ''}</div>`;
   const tip = `Each ${K} is entered once, from the hard copy. ORs, deposits${isLO ? ' and remittances' : ''} dated on or before an ${K}'s date go into it; those dated after the last ${K} wait for the next one. The ${isRem ? 'unremitted' : 'undeposited'} balance carries from one ${K} to the next of the same fund.${usedKinds.includes('SCR') ? ' The SCD is for AF 51 deposited in the bank; the SCR is for CTC remitted to the MTO.' : ''}`;
+  mk('setup');
   const repBody = `<div class="cd-scdhead"><h3 class="cer-h3">${KS0} of this officer</h3><span class="crumb-i" title="${esc(tip)}">ⓘ</span>
       <span class="cd-scdbtns">${enc ? usedKinds.map((k) => `<button class="btn primary sm" type="button" data-newrep="${k}">+ ${k}</button>`).join('') : ''}<button class="btn sm" type="button" id="cd-funds">Funds (${funds.length})</button><button class="btn sm" type="button" id="cd-sumxls2">Export to Excel</button></span></div>
     ${sumTable(true)}`;
+  mk('RCD list');
 
   /* ----- 2 · Collections ----- */
   const myBooklets = (form) => f.booklets.filter((b) => b.form === form && b.officerId === o.id && b.status !== 'lost' && !b.noSerial).sort((a, b) => a.from - b.from);
@@ -889,6 +900,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
         <div class="sd-f sd-w-txt" ${LASTC.mvSt === 'cancelled' ? 'style="display:none"' : ''}><label for="mv-cx">Cancelled (optional)</label><input class="input mono" id="mv-cx" placeholder="e.g. 7262455, 7262460" autocomplete="off"></div>
         <div class="sd-f sd-w-btn"><label>&nbsp;</label><button class="btn primary" type="button" id="mv-enter">Enter</button></div></div>
       <p class="af-note">${esc(FIXED_PART[form] || '')}: each OR of the range is saved at its denomination; Pcs and Amount count the issued ones (the cancelled ones typed are saved as Cancelled). Status Cancelled: every OR from OR From to OR To is saved as Cancelled.</p>`;
+  mk('collections setup');
   const colBody = !forms.length ? `<div class="cd-info">This officer has no accountable forms ticked in Audit Setup${isLO ? '. A Liquidating Officer who issues ORs himself needs Collecting and the forms ticked there' : ''}. ${isLO ? 'Remittances and deposits are entered in parts 1 and 3.' : ''}</div>`
     : `${rProg}${rDone ? `<div class="cd-info cd-rdone">All ORs of ${esc(repName(cur.rec, K))} are encoded (${esc(rangesShow(rRec))}). To encode ORs of another report, choose it in tab 1, or "Not yet in an ${K}" in Show below.</div>` : ''}${enc ? `<div class="cd-set" ${rDone ? 'hidden' : ''}>
         <div class="field"><label for="cd-form">Form Type</label><select class="input" id="cd-form">${forms.map((k) => `<option value="${esc(k)}" ${k === form ? 'selected' : ''}>${esc(FORMS.find(([x]) => x === k)?.[1] || k)}</option>`).join('')}</select></div>
@@ -1018,6 +1030,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
       <tbody>${shownDeps.map((d) => `<tr data-pickdep="${esc(d.g.id)}" tabindex="0" class="${d.g.id === selId ? 'cd-on' : ''}"><td>${esc(fmtDate(d.date))}${earlyPill(d.src)}</td><td class="mono">${esc(depRefText(d, d.kind === 'SCR'))}</td><td class="r">${money(+d.amount || 0)}</td>${dSplit ? `<td class="r">${money(r2((+d.amount || 0) - dCtc(d)))}</td><td class="r">${money(dCtc(d))}</td>` : ''}${dHasSer ? `<td>${dChk(d)}</td>` : ''}<td>${esc(d.g.pending ? `Not yet in an ${d.kind}` : repName(d.g.rec, d.kind))}</td><td>${esc(d.fund)}</td></tr>`).join('')}</tbody>
       <tfoot><tr class="cd-foot"><td colspan="2">Total</td><td class="r">${money(r2(shownDeps.reduce((n, d) => n + (+d.amount || 0), 0)))}</td>${dSplit ? `<td class="r">${money(r2(shownDeps.reduce((n, d) => n + (+d.amount || 0) - dCtc(d), 0)))}</td><td class="r">${money(r2(shownDeps.reduce((n, d) => n + dCtc(d), 0)))}</td>` : ''}${dHasSer ? '<td></td>' : ''}<td colspan="2"></td></tr></tfoot></table></div>`
       : `<div class="empty"><b>No ${remish ? 'remittance' : 'deposit'} encoded yet.</b></div>`}</div>`;
+  mk('collections');
   const depBody = `<div class="af-tbl cd-tblbox"><table class="af-reg cd-edit"><thead><tr><th scope="col">${isRem ? 'Date Received by MTO' : toLO ? 'Date Remitted to LO' : 'Deposit Date'}</th><th scope="col">${remish ? 'Liquidating Officer' : 'Reference'}</th>${remish ? '' : '<th scope="col">No.</th>'}${cbook ? '<th scope="col">OR From</th><th scope="col">OR To</th>' : ''}${lgSer && perSer.length ? '<th scope="col">OR Series</th>' : ''}<th scope="col" class="r">Amount (₱)</th>${lgSer && perSer.length ? '<th scope="col">Check</th>' : ''}<th scope="col"></th></tr></thead>
       <tbody id="cd-deps" data-next="${lastTo ? lastTo + 1 : isFinite(firstOr) ? firstOr : ''}" ${lgSer ? `data-sers="${esc(JSON.stringify(sers.map((x) => [x.a, x.z, x.fk, x.tot, x.label])))}" data-lastlo="${esc(lastLO)}" data-rdate="${esc(cur.rec.date || '')}"` : ''}>${loGrp.map(loRow).join('')}${bankRows()}${depRows0.map(depRow).join('')}</tbody></table></div>
       ${loGrp.filter((g) => g.loReportNo).length ? `<p class="af-note cd-lotag">${[...new Map(loGrp.filter((g) => g.loReportNo).map((g) => [g.loReportNo, g])).values()].map((g) => `${loHref(g) ? `<a href="${esc(loHref(g))}">From RCD No. ${esc(g.loReportNo)}</a>` : `From RCD No. ${esc(g.loReportNo)}`} of ${esc(g.ref)}`).join('; ')} · changed in the LO's RCD.</p>` : ''}
@@ -1092,6 +1105,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
       ['dep', isRem ? 'Remittances to MTO' : 'Deposits', `₱ ${money(cur.dep)} ${isRem ? 'remitted' : 'deposited'} · ₱ ${money(cur.end)} ${isRem ? 'unremitted' : 'undeposited'}`, depBody]])}
 `;
 
+  mk('deposits and summary');
   const ctxw = { refs, f, audit, lgu, K, KS, o, exam, fig, cur, curFund, curKey, selId, isLO, pureLO, enc, funds, form, bk, bks, listOrs, orKey, allFigs, isFirst, toLO, cbook, rMode, rRec };
   const impAll = `<label class="sb-f sb-fund"><span>Fund</span><select class="input" id="cd-wfund"><option value="">All funds</option>${fig.funds.map((x) => `<option value="${esc(x)}" ${x === WF ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`
     + (enc ? '<button class="btn sb-imp" type="button" id="cd-impall">Import ORs</button>' : '');

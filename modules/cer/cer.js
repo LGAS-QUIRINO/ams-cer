@@ -351,13 +351,17 @@ export async function render(ctx) {
       : parts[0] === 'collections' ? await (await import('./collections.js')).collectionsView(ctx) : parts[0] === 'advances' ? await (await import('./advances.js')).advancesView(ctx) : parts[0] === 'banks' ? await (await import('./banks.js')).banksView(ctx) : parts[0] === 'count' ? await (await import('./count.js')).countView(ctx) : parts[0] === 'turnover' ? await (await import('./turnover.js')).turnoverView(ctx): parts[0] === 'verify' ? await (await import('./verify.js')).verifyView(ctx) : parts[0] === 'cashbook' ? await (await import('./cashbook.js')).cashbookView(ctx) : await (await import('./reports.js')).reportsView(ctx);
     const cer0 = await loadCer();
     const sub = selBar(refs, cer0) + (subExtra || '');   // e.g. Collections: Import ORs for the whole auditee
+    const T1 = performance.now();
     app.innerHTML = moduleFrame({ title: 'Cash<br>Examination', items: navItems(pickIsLgu(refs, cer0)), active: parts[0], crumb, me, roleText, body, sub });
     tidyTop(); wireSelBar(refs, cer0);
+    const T2 = performance.now();
     $$('[data-soon]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); toast(`${a.dataset.soon} comes next. It is not built yet.`); }; });
     if (wire) wire();
+    const T3 = performance.now();
     // Speed line (temporary): the time of this screen, for finding what makes it slow.
     { const tot = Math.round(performance.now() - T0), sb = document.getElementById('syncbox');
-      window.AMS_SPEED = `Last screen ${(tot / 1000).toFixed(2)} s${colMod ? ` · reading ${(colMod.SPEED.read / 1000).toFixed(2)} s · ORs moved ${colMod.SPEED.moved}` : ''}`;
+      const segs = [...(colMod ? colMod.SPEED.marks : []), ['work', Math.round(T1 - T0) - (colMod ? colMod.SPEED.marks.reduce((n, x) => n + x[1], 0) : 0)], ['drawing', Math.round(T2 - T1)], ['wiring', Math.round(T3 - T2)]].filter((x) => x[1] >= 50).sort((a, b) => b[1] - a[1]).slice(0, 4);
+      window.AMS_SPEED = `Last screen ${(tot / 1000).toFixed(2)} s${colMod ? ` · reading ${(colMod.SPEED.read / 1000).toFixed(2)} s · ORs moved ${colMod.SPEED.moved}` : ''}${segs.length ? ' · ' + segs.map(([l, ms]) => `${l} ${(ms / 1000).toFixed(2)} s`).join(' · ') : ''}`;
       { const el = document.getElementById('ams-speed'); if (el) el.textContent = window.AMS_SPEED; else if (sb) sb.insertAdjacentHTML('beforeend', `<small id="ams-speed" style="display:block;margin-top:4px;color:#7a869a">${window.AMS_SPEED}</small>`); } }
     return;
   }
