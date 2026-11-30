@@ -123,12 +123,14 @@ const KIND_PICK = { SCD: 'SCD – Collections and Deposits', RCD: 'RCD – Colle
 // Light redraw while encoding (ORs, an LO's remittance lines): after a save from the entry line the checks are not worked
 // out again (series checks, Already presented, ⚠, the summary boxes) until Refresh, or another RCD / tab / officer is opened.
 window.addEventListener('ams-refreshed', () => { LIGHT = null; FC.f = null; FC.v = -1; CHK.v = -1; });
+// Encoded ORs: the latest 100 lines shown (a long list is slow to draw at every save); Show all, or a search, shows all.
+const ORLIST = { all: '', q: '' };   // all: the list key shown whole; q: the search typed
 const FC = { v: -1, f: null };                       // records read for Collections, at data version v
 const CHK = { v: -1, ov: new Map(), lo: new Map() };   // each RCD's ⚠ (Overstated, needs checking), at data version v
 let LIGHT = null;      // the officer being encoded (set by a save from the entry line)
 let LIGHTNOW = false;  // this redraw is light
 const lightOn = (o) => { LIGHT = o.id; };
-const go = (params) => { LIGHT = null;  const q = new URLSearchParams(location.hash.split('?')[1] || ''); Object.entries(params).forEach(([k, v]) => (v ? q.set(k, v) : q.delete(k))); location.hash = location.hash.split('?')[0] + '?' + q.toString(); };
+const go = (params) => { LIGHT = null; ORLIST.q = "";  const q = new URLSearchParams(location.hash.split('?')[1] || ''); Object.entries(params).forEach(([k, v]) => (v ? q.set(k, v) : q.delete(k))); location.hash = location.hash.split('?')[0] + '?' + q.toString(); };
 
 // Kept between screen refreshes (each save redraws the screen).
 // One section open at a time (opening one folds the others); Collections is open to start.
@@ -838,6 +840,8 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   // stay with that exam and are not listed here.
   const prevRep = new Set(exam.lastExamDate ? f.reports.filter((r) => r.officerId === o.id && !r.pending && r.date && r.date <= exam.lastExamDate).map((r) => r.id) : []);
   const listOrs = (show === 'all' ? f.ors.filter((x) => x.officerId === o.id && !prevRep.has(x.reportId)) : show === 'nyr' ? nyrOrs() : cur.ors).slice().sort((a, b) => String(a.form).localeCompare(String(b.form)) || a.serial - b.serial);
+  const orKey = `${o.id}|${selId}|${show || ''}`, orAll = ORLIST.all === orKey || !!ORLIST.q;
+  const shownOrs = orAll || listOrs.length <= 100 ? listOrs : listOrs.slice(-100);
   const repPill = (x) => { if (!x.reportId) return `<span class="pill p-part">Not yet in an ${K}</span>`; const r = f.reports.find((y) => y.id === x.reportId); return `<span class="pill p-stock">${esc(r ? (r.no ? `${K} ${r.no}` : repName(r, K)) : '—')}</span>`; };
   // The first line also carries the Date of Collection (one date per OR); the other lines leave that column empty.
   const dateCell = `<div class="cd-dcell"><label class="sr-only" for="cd-ordate">Date of Collection</label><input class="input" type="date" id="cd-ordate" value="${esc(LASTC.date)}"></div>`;
@@ -911,12 +915,12 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
         <span class="cd-total">Total <b>₱ ${money(listOrs.reduce((n, x) => n + orAmount(x), 0))}</b></span>
         ${enc && forms.length ? '<a href="#" class="cd-link cd-tpl" id="cd-ortpl">Template</a><button class="btn" type="button" id="cd-orimp">Import from Excel</button>' : ''}<button class="btn" type="button" id="cd-xls">Export to Excel</button>${enc ? '<button class="btn" type="button" id="cd-fundsel" hidden>Change fund</button><button class="btn danger" type="button" id="cd-delsel" hidden>Delete selected</button>' : ''}</div>
       ${listOrs.length ? `<div class="af-tbl cd-orscroll cd-scroll10"><table class="af-reg cd-ors"><thead><tr>${enc ? '<th scope="col" style="width:30px"><input type="checkbox" id="cd-selall" aria-label="Select all ORs shown"></th>' : ''}<th scope="col">No.</th><th scope="col">OR No.</th><th scope="col">Date</th><th scope="col">Particulars</th><th scope="col" class="r">Amount (₱)</th><th scope="col">Status</th><th scope="col">${K}</th><th scope="col" class="r"></th></tr></thead>
-        <tbody>${listOrs.map((x, i) => `<tr data-or="${esc(x.id)}" data-s="${esc(((x.bnLine ? bnLineText(f, x) : x.serial) + ' ' + (x.items || []).map((p) => partOf(x.form, p.p)).join(' ')).toLowerCase())}">${enc ? `<td><input type="checkbox" class="cd-sel" data-sel="${esc(x.id)}" aria-label="Select OR ${x.serial}"></td>` : ''}<td>${i + 1}</td><td class="mono" title="${esc(FORM_SHORT[x.form] || x.form)}">${x.bnLine ? `${esc(bnLineText(f, x))}${x.bnShort ? ` <span class="pill p-flag" title="More pieces than the booklet has left">${x.bnShort} pcs over</span>` : ''}` : x.range ? `${x.serial}–${x.serialTo} <small class="dim">${maxSer(x) - x.serial + 1} ORs</small>` : x.serial}${x.beg ? ' <span class="pill p-beg" title="Dated before the last cash exam: in the beginning balance">Before the period</span>' : ''}${outOfBooklets(f, o, x) && !inBegRanges(begRangesOf(exam), x) ? ' <span class="pill p-flag" title="Its number is in no booklet received or issued to this officer in the Forms Register">Not in a received booklet</span>' : ''}</td><td ${enc ? `class="cd-ed" data-id8="${esc(x.id)}" tabindex="0" title="Click to change the date"` : ''}>${esc(fmtDate(x.date))}</td>
+        <tbody>${shownOrs.map((x, i0) => { const i = i0 + (listOrs.length - shownOrs.length); return `<tr data-or="${esc(x.id)}" data-s="${esc(((x.bnLine ? bnLineText(f, x) : x.serial) + ' ' + (x.items || []).map((p) => partOf(x.form, p.p)).join(' ')).toLowerCase())}">${enc ? `<td><input type="checkbox" class="cd-sel" data-sel="${esc(x.id)}" aria-label="Select OR ${x.serial}"></td>` : ''}<td>${i + 1}</td><td class="mono" title="${esc(FORM_SHORT[x.form] || x.form)}">${x.bnLine ? `${esc(bnLineText(f, x))}${x.bnShort ? ` <span class="pill p-flag" title="More pieces than the booklet has left">${x.bnShort} pcs over</span>` : ''}` : x.range ? `${x.serial}–${x.serialTo} <small class="dim">${maxSer(x) - x.serial + 1} ORs</small>` : x.serial}${x.beg ? ' <span class="pill p-beg" title="Dated before the last cash exam: in the beginning balance">Before the period</span>' : ''}${outOfBooklets(f, o, x) && !inBegRanges(begRangesOf(exam), x) ? ' <span class="pill p-flag" title="Its number is in no booklet received or issued to this officer in the Forms Register">Not in a received booklet</span>' : ''}</td><td ${enc ? `class="cd-ed" data-id8="${esc(x.id)}" tabindex="0" title="Click to change the date"` : ''}>${esc(fmtDate(x.date))}</td>
           ${(() => { const one = enc && !x.bnLine && x.status !== 'cancelled' && (x.items || []).length <= 1, p = (x.items || [])[0]?.p || '';
             return `<td ${one ? `class="cd-ed" data-ip="${esc(x.id)}" tabindex="0" title="Click to change the particular"` : ''}>${x.status === 'cancelled' ? '<span class="dim">—</span>' : (x.items || []).length > 1 ? esc(x.items.map((q) => partOf(x.form, q.p)).join('; ')) : (p === NO_PART || !p) && !FIXED_PART[x.form] ? `<span class="cd-nopart">${NO_PART}</span>` : esc(partOf(x.form, p))}</td>
             <td class="r ${one ? 'cd-ed' : ''}" ${one ? `data-ia="${esc(x.id)}" tabindex="0" title="Click to change the amount"` : ''}>${x.beg ? `<span class="dim" title="In the beginning balance, not this period's">${money(+x.amount || 0)}</span>` : money(orAmount(x))}</td>`; })()}
           <td><span class="pill ${x.status === 'cancelled' ? 'p-stock' : 'p-done'}">${x.status === 'cancelled' ? 'Cancelled' : 'Issued'}</span></td><td>${repPill(x)}</td>
-          <td class="r">${enc ? (x.range ? `<button class="btn sm" type="button" data-rgdel="${esc(x.id)}" aria-label="Delete range ${x.serial}">Delete</button>` : `<button class="btn sm" type="button" data-edit="${esc(x.id)}" aria-label="Edit OR ${x.serial}">Edit</button>`) : ''}</td></tr>`).join('')}</tbody></table></div>
+          <td class="r">${enc ? (x.range ? `<button class="btn sm" type="button" data-rgdel="${esc(x.id)}" aria-label="Delete range ${x.serial}">Delete</button>` : `<button class="btn sm" type="button" data-edit="${esc(x.id)}" aria-label="Edit OR ${x.serial}">Edit</button>`) : ''}</td></tr>`; }).join('')}</tbody></table></div>${shownOrs.length < listOrs.length ? `<p class="af-note">Showing the latest ${shownOrs.length} of ${listOrs.length.toLocaleString('en-US')} lines. <a href="#" class="cd-link" id="cd-orall">Show all (${listOrs.length.toLocaleString('en-US')})</a> · a search looks through all of them.</p>` : ''}
         <p class="af-note">In OR No. order. Click a date, a particular or an amount to change it (an OR with several particulars: Edit). Delete is only for an encoding mistake; a cancelled OR is encoded as Cancelled, not deleted.</p>`
       : `<div class="empty"><b>No ORs encoded here yet.</b>${enc ? 'Encode them above, one OR at a time.' : ''}</div>`}`;
 
@@ -1081,7 +1085,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
       ['dep', isRem ? 'Remittances to MTO' : 'Deposits', `₱ ${money(cur.dep)} ${isRem ? 'remitted' : 'deposited'} · ₱ ${money(cur.end)} ${isRem ? 'unremitted' : 'undeposited'}`, depBody]])}
 `;
 
-  const ctxw = { refs, f, audit, lgu, K, KS, o, exam, fig, cur, curFund, curKey, selId, isLO, pureLO, enc, funds, form, bk, bks, listOrs, allFigs, isFirst, toLO, cbook, rMode, rRec };
+  const ctxw = { refs, f, audit, lgu, K, KS, o, exam, fig, cur, curFund, curKey, selId, isLO, pureLO, enc, funds, form, bk, bks, listOrs, orKey, allFigs, isFirst, toLO, cbook, rMode, rRec };
   const impAll = `<label class="sb-f sb-fund"><span>Fund</span><select class="input" id="cd-wfund"><option value="">All funds</option>${fig.funds.map((x) => `<option value="${esc(x)}" ${x === WF ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`
     + (enc ? '<button class="btn sb-imp" type="button" id="cd-impall">Import ORs</button>' : '');
   return { crumb, body, subExtra: impAll, wire: () => { wireTop(); wireAll(ctxw); const ib = $('#cd-impall'); if (ib) ib.onclick = () => importAll({ refs, f, audit, lgu, exams, funds, wf: WF });
@@ -1197,7 +1201,12 @@ function wireAll(c) {
     finally { selBtn.disabled = false; }
     emitChange('local'); toast(`${del.length} OR${del.length > 1 ? 's' : ''} deleted.${inRep.length ? ` ${inRep.length} in a ${K} skipped.` : ''}`, 'ok');
   };
-  if (sr) sr.oninput = () => { const t = sr.value.trim().toLowerCase(); $$('tr[data-or]').forEach((tr) => { tr.hidden = !!t && !tr.dataset.s.includes(t); }); selPaint(); };
+  { const oa = $('#cd-orall'); if (oa) oa.onclick = (e) => { e.preventDefault(); ORLIST.all = c.orKey; emitChange('local'); }; }
+  if (sr && ORLIST.q) { sr.value = ORLIST.q; const t = ORLIST.q.trim().toLowerCase(); $$('tr[data-or]').forEach((tr) => { tr.hidden = !!t && !tr.dataset.s.includes(t); }); setTimeout(() => { sr.focus(); sr.setSelectionRange(sr.value.length, sr.value.length); }, 0); }
+  if (sr) sr.oninput = () => { const t = sr.value.trim().toLowerCase();
+    // A search looks through all the lines: the whole list is drawn once, the search kept; cleared, back to the latest 100.
+    if (!!t !== !!ORLIST.q && c.listOrs.length > 100) { ORLIST.q = sr.value; emitChange('local'); return; }
+    ORLIST.q = sr.value; $$('tr[data-or]').forEach((tr) => { tr.hidden = !!t && !tr.dataset.s.includes(t); }); selPaint(); };
   const sh = $('#cd-show'); if (sh) sh.onchange = () => go({ show: sh.value });
   if (!enc) return;
 
