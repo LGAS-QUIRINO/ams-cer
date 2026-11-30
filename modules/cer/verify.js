@@ -83,6 +83,49 @@ export function fundSplit(A, key) {
     return { fund, pd, pc, start, lines, d, c, bal: r2(beg0 + d - c) };
   });
 }
+// Annex C of an LGU's officer (not a barangay's): one column for all the collections (AF 51, CTC and the others together); the
+// detail per form is in Annex C.1. Same figures: the collection columns' movements put together.
+export function oneColl(A) {
+  if (!A || !A.lgu || A.lgu.data.kind === 'barangay') return A;
+  const cs = A.st.filter((x) => x.key !== 'ca'); if (cs.length < 2) return A;
+  const sum = (k) => (cs.some((x) => x[k] === null || x[k] === undefined) && (k === 'inv' || k === 'sh') ? null : r2(cs.reduce((n, x) => n + (x[k] || 0), 0)));
+  const one = { key: 'col-ALL', kind: cs[0].kind, label: 'Collections', beg: sum('beg'), debit: sum('debit'), credit: sum('credit'), balance: sum('balance'), inv: sum('inv'), sh: sum('sh') };
+  const mv = { beg: r2(cs.reduce((n, x) => n + A.moves[x.key].beg, 0)), list: cs.flatMap((x) => A.moves[x.key].list).sort((a, b) => a.date.localeCompare(b.date)), gf: A.moves[cs[0].key].gf };
+  return { ...A, st: [one, ...A.st.filter((x) => x.key === 'ca')], moves: { ...A.moves, 'col-ALL': mv } };
+}
+// Annex C.1 (LGU): the collections of each form, by fund and month, with the deposits and balance of Annex C. The entries are
+// those of the statement (ORs at face, remittances received), each with its form; dates before the last cash exam on the
+// beginning line. { forms: [key], blocks: [{ fund, rows: [{ label, by: {form: amt}, d, c, b, kind }] }], tot }.
+const C1_NAME = { af51: 'AF 51', af51b: 'AF 51', af52: 'AF 52', af53: 'AF 53', af54: 'AF 54', cash: 'Cash Ticket', cashbn: 'Cash Ticket', ctci: 'CTC – Individual', ctcc: 'CTC – Corporation', rem: 'Remittances received' };
+export const c1Name = (k) => C1_NAME[k] || k.toUpperCase();
+export function soaForms(A) {
+  const A1 = oneColl(A), x = A1.st.find((y) => y.key !== 'ca'); if (!x) return null;
+  const from = A.from, to = A.to, inS = (d) => !from || d >= from, at = (d) => (from && d < from ? from : d), fk = (k) => (k === 'af51b' ? 'af51' : k === 'cash' ? 'cashbn' : k);
+  const ents = [];
+  Object.values(A.fig.chains).filter((c) => c.kind !== 'SCR' || A1.st.some((y) => y.kind === 'SCR')).forEach((c) => [...c.figs, c.pend].forEach((g) => {
+    (g.ors || []).filter((o) => o.status !== 'cancelled' && o.date && o.date <= to && A.orOk(o)).forEach((o) => ents.push({ date: o.date, form: fk(o.form), amt: r2((o.items || []).reduce((n, i) => n + (+i.amt || 0), 0)), fund: c.fund || '' }));
+    (g.rec?.remittances || []).filter((m) => m.date && m.date <= to && !m.beg && !m.bkLO).forEach((m) => ents.push({ date: m.date, form: 'rem', amt: +m.amount || 0, fund: c.fund || '' }));
+  }));
+  const ORDER = ['af51', 'af52', 'af53', 'af54', 'cashbn', 'ctci', 'ctcc', 'rem'];
+  const forms = [...new Set(ents.map((e) => e.form))].sort((a, b) => (ORDER.indexOf(a) < 0 ? 99 : ORDER.indexOf(a)) - (ORDER.indexOf(b) < 0 ? 99 : ORDER.indexOf(b)));
+  const by = (ls) => { const o = {}; ls.forEach((e) => { o[e.form] = r2((o[e.form] || 0) + e.amt); }); return o; };
+  const mName = (m) => `${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][+m.slice(5) - 1]} ${m.slice(0, 4)}`;
+  const fs = fundSplit(A1, 'col-ALL');
+  const gf = A1.moves['col-ALL'].gf || '';
+  const blk = (fund, g) => { const mine = ents.filter((e) => !fund || (e.fund || gf) === fund);
+    return { fund, rows: [{ kind: 'beg', label: `Balance, ${fmtDate(from)}`, by: by(mine.filter((e) => !inS(e.date))), d: g.pd, c: g.pc, b: g.start },
+      ...g.lines.map((l) => ({ kind: 'm', label: mName(l.m), by: by(mine.filter((e) => inS(e.date) && at(e.date).startsWith(l.m))), d: l.d, c: l.c, b: l.b })),
+      { kind: 'end', label: `Balance, ${fmtDate(to)}`, by: by(mine), d: g.d, c: g.c, b: g.bal }] }; };
+  let blocks;
+  if (fs) blocks = fs.map((g) => blk(g.fund, g));
+  else { // one fund: the statement's months
+    const mv = A1.moves['col-ALL'], sm = (ls, k) => r2(ls.reduce((n, y) => n + (y[k] || 0), 0)), pre = mv.list.filter((y) => !inS(y.date));
+    const pd = sm(pre, 'debit'), pc = sm(pre, 'credit'), start = r2(mv.beg + pd - pc); let run = start;
+    const lines = [...new Set(mv.list.filter((y) => inS(y.date)).map((y) => y.date.slice(0, 7)))].sort().map((m) => { const ls = mv.list.filter((y) => inS(y.date) && y.date.startsWith(m)), d = sm(ls, 'debit'), c = sm(ls, 'credit'); run = r2(run + d - c); return { m, d, c, b: run }; });
+    blocks = [blk('', { pd, pc, start, lines, d: sm(mv.list, 'debit'), c: sm(mv.list, 'credit'), bal: x.balance })];
+  }
+  return { forms, blocks, multi: !!fs, tot: { by: by(ents), d: x.debit, c: x.credit, b: x.balance }, crName: x.kind === 'SCR' ? 'Remittances' : 'Deposits' };
+}
 export function accountability(refs, f, audit, exam, advs, liqs, counts) {
   const lgu = refs.lgu[audit.lguId];
   const from = exam.lastExamDate || '', to = audit.countDate;

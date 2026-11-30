@@ -14,7 +14,7 @@ import { tagSameDay } from './collections.js';
 import { esc, toast, $, $$ } from '../../js/ui.js';
 import { mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, autoPreparer, autoReviewer } from './cer.js';
 import { loadForms, saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
-import { accountability, fundSplit } from './verify.js';
+import { accountability, fundSplit, oneColl, soaForms, c1Name } from './verify.js';
 import { tovData, tovHtml, tovId } from './turnover.js';
 import { WP, wpLines, wpHtml, rsaHtml, wireWp, downloadReport, downloadWp } from './wp.js';
 
@@ -65,6 +65,8 @@ export async function reportsView(ctx) {
   // Inventory and Turnover of Accountability: once a turnover is started for this officer (Turnover).
   const tovRec = exam ? bset0.map(flat).find((x) => x.id === tovId(exam)) || null : null;
   if (tovRec) REPS.push(['tov', 'Inventory and Turnover of Accountability']);
+  // Annex C.1 · Detailed Statement of Accountability (per form): an LGU's officer with collections.
+  if (exam && A0 && A0.lgu.data.kind !== 'barangay' && A0.st.some((x) => x.key !== 'ca')) { const i = REPS.findIndex(([k]) => k === 'soac'); if (i >= 0) REPS.splice(i + 1, 0, ['soac1', 'Annex C.1 · Detailed Statement of Accountability (per form)']); }
   const rep = REPS.some(([k]) => k === q.get('rep')) ? q.get('rep') : q.get('rep') === 'saaf' && hasMv ? 'saafm' : q.get('rep') === 'saafm' && !hasMv ? 'saaf' : '74a';
   const top = `<div class="panel cd-bar rp-bar">
       <div class="field"><label for="rp-audit">Cash Examination</label><select class="input" id="rp-audit">${audits.map((a) => `<option value="${esc(a.id)}" ${a.id === audit.id ? 'selected' : ''}>${esc(agencyName(refs, refs.lgu[a.lguId]))} · ${esc(fmtDate(a.countDate))}</option>`).join('')}</select></div>
@@ -92,7 +94,7 @@ export async function reportsView(ctx) {
   if (tovRec) ctx2.tov = tovData(f, audit, exam, A, tovRec);
   const isWp = WP[rep];
   const w = isWp ? wpLines(ctx2, rep, ver) : null;
-  const doc = rep === '74a' ? gf74a(ctx2) : rep === 'saaf' ? saaf(ctx2) : rep === 'saafm' ? saafMv(ctx2) : rep === 'soac' ? soa(ctx2, 'col') : rep === 'soad' ? soa(ctx2, 'ca')
+  const doc = rep === '74a' ? gf74a(ctx2) : rep === 'saaf' ? saaf(ctx2) : rep === 'saafm' ? saafMv(ctx2) : rep === 'soac' ? soa(ctx2, 'col') : rep === 'soac1' ? soac1Html(ctx2) : rep === 'soad' ? soa(ctx2, 'ca')
     : rep === 'tov' ? tovHtml(ctx2) : rep === 'rsa' ? { html: rsaHtml(ctx2, ver) } : rep === 'brs' ? brsHtml(ctx2) : rep === 'cnp' ? cnpHtml(ctx2) : rep === 'fnp' ? fnpHtml(ctx2) : { html: wpHtml(ctx2, rep, ver, true) };
   const miss = [!prepId && 'the ATM in Prepared by', !revId && 'the ATL in Reviewed by'].filter(Boolean);
   const who = miss.length ? `<div class="cd-info">Choose ${miss.join(' and ')} in Audit Setup; the reports show blank names until then.</div>` : '';
@@ -322,9 +324,30 @@ function saaf(c) {
     Issued: xs(r, r.issued), 'Iss. Qty': countRanges(r.issued), 'Balance End': xs(r, r.end), 'End Qty': countRanges(r.end), 'Per Count': r.count ? xs(r, r.count) : '', 'Count Qty': r.count ? countRanges(r.count) : '', Difference: r.diff ?? '', Remarks: r.remarks || '' })) };
 }
 
+/* ---------- Annex C.1 · Detailed Statement of Accountability (per form), LGU ---------- */
+function soac1Html(c) {
+  const { o, A, agency, station, prep, rev, sign } = c, D = soaForms(A);
+  if (!D) return { html: '<div class="rp-page"><p class="c">No collection accountability for this officer.</p></div>' };
+  const cell = (v) => `<td class="r">${v ? money(v) : ''}</td>`;
+  const row = (r, strong) => `<tr class="${strong ? 'rp-fundt' : ''}"><td>${esc(r.label)}</td>${D.forms.map((k) => cell(r.by[k])).join('')}<td class="r">${r.d ? money(r.d) : ''}</td><td class="r">${r.c ? money(r.c) : ''}</td><td class="r">${amt(r.b)}</td></tr>`;
+  const n = D.forms.length + 4;
+  const body = D.blocks.map((b) => `${D.multi ? `<tr class="rp-fundh"><td colspan="${n}"><b>${esc(b.fund.toUpperCase())}</b></td></tr>` : ''}${b.rows.map((r) => row(r, r.kind === 'end')).join('')}`).join('');
+  const html = `<div class="rp-page rp-wide"><div class="rp-top"><span></span><span class="r"><b>ANNEX C.1</b></span></div>
+    <p class="c">Republic of the Philippines<br><b>${esc(agency)}</b><br>${esc(station)}</p>
+    <p class="c"><b>${esc(o.name)}</b><br>${esc(o.designation || '')}</p>
+    <h2 class="rp-title">Detailed Statement of Accountability (per form)</h2><p class="c">${esc(fmtDate(A.from))} to ${esc(fmtDate(A.to))}</p>
+    <div class="rp-scrollx"><table class="rp-t"><thead><tr><th rowspan="2">Particulars</th><th colspan="${D.forms.length}">Collections</th><th rowspan="2" class="r">Total Collections</th><th rowspan="2" class="r">${D.crName}</th><th rowspan="2" class="r">Balance</th></tr>
+      <tr>${D.forms.map((k) => `<th class="r">${esc(c1Name(k))}</th>`).join('')}</tr></thead>
+      <tbody>${body}${D.multi ? `<tr class="tot"><td>TOTAL, ALL FUNDS, ${esc(fmtDate(A.to))}</td>${D.forms.map((k) => cell(D.tot.by[k])).join('')}<td class="r">${money(D.tot.d)}</td><td class="r">${money(D.tot.c)}</td><td class="r">${amt(D.tot.b)}</td></tr>` : ''}</tbody></table></div>
+    <div class="rp-signs">${sign('Prepared by', prep)}${sign('Reviewed by', rev)}</div></div>`;
+  return { html };
+}
+
 /* ---------- Annex C / D · Statement of Accountability by month ---------- */
 function soa(c, which) {
-  const { audit, o, A, agency, station, prep, rev, sign } = c;
+  const { audit, o, agency, station, prep, rev, sign } = c;
+  // An LGU's officer: one column for all the collections (the detail per form: Annex C.1); a barangay's: as before.
+  const A = which === 'col' ? oneColl(c.A) : c.A;
   const cols = A.st.filter((x) => (which === 'ca' ? x.key === 'ca' : x.key !== 'ca'));
   const annex = which === 'ca' ? 'ANNEX D' : 'ANNEX C';
   if (!cols.length) return { html: `<div class="rp-page"><p class="c">${which === 'ca' ? 'No cash advance accountability for this officer.' : 'No collection accountability for this officer.'}</p></div>`, rows: [] };

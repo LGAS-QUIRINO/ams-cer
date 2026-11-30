@@ -11,7 +11,7 @@ import { by, fmtDate, money, num } from './cer.js';
 import { kindOfForm, depRefText, partOk, ctcBegShare, ctcAlloc, depPart, repName, depsBeforeOrs, partOf, bnLineText, formOfSer } from './collections.js';
 import { accountsOf, caFund, begByFund, restFund, fundOrder } from './funds.js';
 import { saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
-import { fundSplit } from './verify.js';
+import { fundSplit, oneColl, soaForms, c1Name } from './verify.js';
 import { bankReconSets } from './banks.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -562,16 +562,22 @@ export async function downloadReport(c, ver) {
   const mSum = (k, m) => { const ls = A.moves[k].list.filter((y) => y.date.startsWith(m) && inS(y)); return { d: r2(ls.reduce((s, y) => s + y.debit, 0)), c: r2(ls.reduce((s, y) => s + y.credit, 0)) }; };
   const mLabel = (m) => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
   const heads = (w2, cols) => { set(w2, 'B3', agency.toUpperCase()); set(w2, 'B4', station); set(w2, 'B6', o.name); set(w2, 'B7', des); set(w2, 'B10', `${fmtDate(A.from)} to ${fmtDate(A.to)}`); };
-  const colBooks = A.st.filter((x) => x.key !== 'ca');
+  // An LGU's officer: one column for all the collections (CTC and TOTAL columns hidden; the detail per form in Annex C.1).
+  const A1 = oneColl(A), isLgu = A.lgu && A.lgu.data.kind !== 'barangay';
+  const preOf1 = (k) => { const ls = A1.moves[k].list.filter((y) => !inS(y)); return { d: r2(ls.reduce((s2, y) => s2 + y.debit, 0)), c: r2(ls.reduce((s2, y) => s2 + y.credit, 0)) }; };
+  const months1 = (keys) => [...new Set(keys.flatMap((k) => A1.moves[k].list.filter(inS).map((m) => m.date.slice(0, 7))))].sort();
+  const mSum1 = (k, m) => { const ls = A1.moves[k].list.filter((y) => y.date.startsWith(m) && inS(y)); return { d: r2(ls.reduce((s2, y) => s2 + y.debit, 0)), c: r2(ls.reduce((s2, y) => s2 + y.credit, 0)) }; };
+  const colBooks = A1.st.filter((x) => x.key !== 'ca');
   ws = wb.getWorksheet('Accountability-CDR');
   if (!colBooks.length) wb.removeWorksheet(ws.id);
   else {
     heads(ws);
     const bA = colBooks.find((x) => !isCtcKey(x.key)), bC = colBooks.find((x) => isCtcKey(x.key));
-    if (bA && bA.key === 'col-RCD' && !bA.part) set(ws, 'D12', 'Collections');
+    if (bA && ((bA.key === 'col-RCD' && !bA.part) || bA.key === 'col-ALL')) set(ws, 'D12', 'Collections');
+    if (isLgu) ['G', 'H', 'I', 'J', 'K', 'L'].forEach((k) => { ws.getColumn(k).hidden = true; });
     // Two or more funds (no CTC column): one continuous table, each fund with its heading, beginning, months and balance; the last
     // line is the total of all funds. Rows 14 to 50 of the form; more than that: the funds together, as before.
-    const fs = bA && !bC ? fundSplit(A, bA.key) : null;
+    const fs = bA && !bC ? fundSplit(A1, bA.key) : null;
     const need = fs ? fs.reduce((n, g) => n + g.lines.length + 3, 0) : 0;
     if (fs && need <= 37) {
       const bold = (addr) => { const cl = ws.getCell(addr); cl.font = { ...(cl.font || {}), bold: true }; };
@@ -590,14 +596,14 @@ export async function downloadReport(c, ver) {
       set(ws, 'D55', prep.name); set(ws, 'D56', prep.pos); set(ws, 'D57', prep.des); set(ws, 'J55', rev.name); set(ws, 'J56', rev.pos); set(ws, 'J57', rev.des);
     } else {
     const keys = colBooks.map((x) => x.key);
-    const pa = bA ? preOf(bA.key) : { d: 0, c: 0 }, pc = bC ? preOf(bC.key) : { d: 0, c: 0 };
+    const pa = bA ? preOf1(bA.key) : { d: 0, c: 0 }, pc = bC ? preOf1(bC.key) : { d: 0, c: 0 };
     const run = { a: bA ? r2(bA.beg + pa.d - pa.c) : 0, c: bC ? r2(bC.beg + pc.d - pc.c) : 0 };
     const nz = (v) => (v ? v : null);
     set(ws, 'C14', fmtDate(A.from)); set(ws, 'D14', nz(pa.d)); set(ws, 'E14', nz(pa.c)); set(ws, 'F14', run.a); set(ws, 'G14', nz(pc.d)); set(ws, 'H14', nz(pc.c)); set(ws, 'I14', run.c);
     set(ws, 'J14', nz(r2(pa.d + pc.d))); set(ws, 'K14', nz(r2(pa.c + pc.c))); set(ws, 'L14', r2(run.a + run.c));
-    const ms = months(keys); let rr = 15;
+    const ms = months1(keys); let rr = 15;
     ms.slice(0, 36).forEach((m) => {
-      const a = bA ? mSum(bA.key, m) : { d: 0, c: 0 }, cc = bC ? mSum(bC.key, m) : { d: 0, c: 0 };
+      const a = bA ? mSum1(bA.key, m) : { d: 0, c: 0 }, cc = bC ? mSum1(bC.key, m) : { d: 0, c: 0 };
       run.a = r2(run.a + a.d - a.c); run.c = r2(run.c + cc.d - cc.c);
       set(ws, `B${rr}`, mLabel(m)); set(ws, `D${rr}`, a.d); set(ws, `E${rr}`, a.c); set(ws, `F${rr}`, run.a); set(ws, `G${rr}`, cc.d); set(ws, `H${rr}`, cc.c); set(ws, `I${rr}`, run.c);
       set(ws, `J${rr}`, r2(a.d + cc.d)); set(ws, `K${rr}`, r2(a.c + cc.c)); set(ws, `L${rr}`, r2(run.a + run.c)); rr++;
@@ -638,8 +644,37 @@ export async function downloadReport(c, ver) {
   // adjusted balances).
   { const sets = (c.brs || await bankReconSets(c.audit, c.refs).catch(() => [])).filter((x) => x.state === 'ok');
     sets.forEach((x, i) => brsSheets(wb, x, c, sets.length > 1 ? ` ${i + 1}` : '')); }
+  if (A.lgu && A.lgu.data.kind !== 'barangay') c1Sheet(wb, c);
   if (c.tov) tovSheet(wb, c);
   await save(wb, `CER - ${fileBase(c)}.xlsx`);
+}
+// Annex C.1 · Detailed Statement of Accountability (per form), LGU: right after Annex C.
+function c1Sheet(wb, c) {
+  const D = soaForms(c.A); if (!D) return;
+  const { A, o, agency, station, prep, rev } = c;
+  const F = { name: 'Times New Roman', size: 11 }, thin = { style: 'thin' }, box = { top: thin, left: thin, bottom: thin, right: thin }, NUM = '#,##0.00;(#,##0.00);"-"';
+  const ws = wb.addWorksheet('Annex C.1');
+  const cdr = wb.getWorksheet('Accountability-CDR'); if (cdr) ws.orderNo = cdr.orderNo + 0.5;
+  ws.pageSetup = { paperSize: 14, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } };
+  const nc = D.forms.length + 4, L = String.fromCharCode(64 + nc);
+  ws.getColumn(1).width = 28; for (let i = 2; i <= nc; i++) ws.getColumn(i).width = 15;
+  let r = 1;
+  const line = (t, b, right) => { ws.mergeCells(`A${r}:${L}${r}`); const cl = ws.getCell(`A${r}`); cl.value = clean(t); cl.font = { ...F, bold: !!b }; cl.alignment = { horizontal: right ? 'right' : 'center' }; r++; };
+  line('ANNEX C.1', true, true); line('Republic of the Philippines'); line(agency.toUpperCase(), true); line(station); r++; line(o.name, true); line(o.designation || ''); r++;
+  line('Detailed Statement of Accountability (per form)', true); line(`${fmtDate(A.from)} to ${fmtDate(A.to)}`); r++;
+  const h1 = r, h2 = r + 1;
+  ws.mergeCells(`A${h1}:A${h2}`); ws.getCell(`A${h1}`).value = 'Particulars';
+  if (D.forms.length) { ws.mergeCells(h1, 2, h1, D.forms.length + 1); ws.getCell(h1, 2).value = 'Collections'; D.forms.forEach((k, i) => { ws.getCell(h2, i + 2).value = c1Name(k); }); }
+  [['Total Collections', nc - 2], [D.crName, nc - 1], ['Balance', nc]].forEach(([t, col]) => { ws.mergeCells(h1, col, h2, col); ws.getCell(h1, col).value = t; });
+  for (let rr = h1; rr <= h2; rr++) for (let cc = 1; cc <= nc; cc++) { const cl = ws.getCell(rr, cc); cl.font = { ...F, bold: true }; cl.border = box; cl.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; }
+  r = h2 + 1;
+  const put = (label, by, d, cr, b, bold) => { const vals = [label, ...D.forms.map((k) => by[k] || null), d || null, cr || null, b];
+    vals.forEach((v, i) => { const cl = ws.getCell(r, i + 1); cl.value = typeof v === 'number' ? v : clean(v ?? ''); cl.font = { ...F, bold: !!bold }; cl.border = box; if (i) cl.numFmt = NUM; }); r++; };
+  D.blocks.forEach((b) => { if (D.multi) { ws.mergeCells(r, 1, r, nc); const cl = ws.getCell(r, 1); cl.value = b.fund.toUpperCase(); cl.font = { ...F, bold: true }; cl.border = box; r++; }
+    b.rows.forEach((x) => put(x.label, x.by, x.d, x.c, x.b, x.kind === 'end')); });
+  if (D.multi) put(`TOTAL, ALL FUNDS, ${fmtDate(A.to)}`, D.tot.by, D.tot.d, D.tot.c, D.tot.b, true);
+  r += 2; const sg = (col, a, p) => { [[a, false], [p.name, true], [p.pos, false], [p.des, false]].forEach(([t, b], i) => { const cl = ws.getCell(r + (i ? i + 1 : 0), col); cl.value = clean(t || ''); cl.font = { ...F, bold: b }; }); };
+  sg(2, 'Prepared by:', prep); sg(Math.max(3, nc - 2), 'Reviewed by:', rev);
 }
 // Inventory and Turnover of Accountability (Turnover): one sheet, as on the screen.
 function tovSheet(wb, c) {
