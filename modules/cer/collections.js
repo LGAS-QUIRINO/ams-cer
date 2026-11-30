@@ -87,6 +87,13 @@ export function tagSameDay(list) {
   return list;
 }
 const KIND_NAME = { SCD: 'Summary of Collections and Deposits', SCR: 'Summary of Collections and Remittances', RCD: 'Report of Collections and Deposits' };
+// ORs indexed once per load (the same f.ors array): by officer, and by report. Speeds up the series checks.
+const OIX = new WeakMap();
+function orIx(f) { let ix = OIX.get(f.ors); if (ix) return ix; const byO = new Map(), byR = new Map();
+  f.ors.forEach((x) => { (byO.get(x.officerId) || byO.set(x.officerId, []).get(x.officerId)).push(x); if (x.reportId) (byR.get(x.reportId) || byR.set(x.reportId, []).get(x.reportId)).push(x); });
+  ix = { byO, byR }; OIX.set(f.ors, ix); return ix; }
+const orsOf = (f, officerId) => orIx(f).byO.get(officerId) || [];
+const orsIn = (f, reportId) => orIx(f).byR.get(reportId) || [];
 const pendId = (officerId, kind, fund) => `nyr|${officerId}|${kind}|${fund}`;
 // The collector's RCD a Liquidating Officer's line goes with, in the LO's fund: the one it is linked to, else the one holding
 // its OR From, else the only one of its report No. (null: none yet).
@@ -95,7 +102,7 @@ export function colRepOf(f, m, fund) {
   if (!m || !m.collectorId) return null;
   const mine = f.reports.filter((r) => !r.pending && !r.deleted && r.officerId === m.collectorId && (r.fund || '') === (fund || ''));
   const t = m.reportId && mine.find((r) => r.id === m.reportId); if (t) return t;
-  const a = +m.from; if (a > 0) { const h = mine.find((r) => f.ors.some((y) => y.reportId === r.id && y.status !== 'cancelled' && !y.bnLine && +y.serial <= a && a <= maxSer(y))); if (h) return h; }
+  const a = +m.from; if (a > 0) { const h = mine.find((r) => orsIn(f, r.id).some((y) => y.status !== 'cancelled' && !y.bnLine && +y.serial <= a && a <= maxSer(y))); if (h) return h; }
   const no = nkNo(m.reportNo), xs = no ? mine.filter((r) => nkNo(r.no) === no) : []; return xs.length === 1 ? xs[0] : null;
 }
 const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
@@ -173,7 +180,7 @@ const maxSer = (x) => (x.range ? +x.serialTo : +x.serial);
 function serBefore(f, officerId, a, z, fk) {
   const mv = MV_FORMS.includes(remForm(fk)) && remForm(fk) !== 'cashbn';
   const bks = f.booklets.filter((b) => b.officerId === officerId && !b.noSerial && b.form !== 'chk' && sameF(fk, b.form) && b.from <= z && b.to >= a);
-  const enc = f.ors.filter((x) => x.officerId === officerId && !x.bnLine && sameF(fk, x.form) && +x.serial <= z && maxSer(x) >= a).map((x) => [Math.max(a, +x.serial), Math.min(z, maxSer(x))]);
+  const enc = orsOf(f, officerId).filter((x) => !x.bnLine && sameF(fk, x.form) && +x.serial <= z && maxSer(x) >= a).map((x) => [Math.max(a, +x.serial), Math.min(z, maxSer(x))]);
   let rs = [], amt = 0, perRcd = 0;
   bks.forEach((b) => { const lo = Math.max(a, b.from), hi = Math.min(z, b.to), face = faceOfBk(b);
     if (mv) perRcd += (hi - lo + 1) * face;
@@ -187,10 +194,10 @@ function serBefore(f, officerId, a, z, fk) {
 // Forms without money value (AF 51): only the cancelled ORs with the amount counted in the RCD typed (Edit the OR).
 function serCancelled(f, officerId, a, z, fk, keep = () => true) {
   if (!(MV_FORMS.includes(remForm(fk)) && remForm(fk) !== 'cashbn')) {
-    const ys = f.ors.filter((x) => x.officerId === officerId && x.status === 'cancelled' && !x.bnLine && +x.cxCounted > 0 && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z && keep(x));
+    const ys = orsOf(f, officerId).filter((x) => x.status === 'cancelled' && !x.bnLine && +x.cxCounted > 0 && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z && keep(x));
     return { rs: mergeRanges(ys.map((x) => [+x.serial, maxSer(x)])), amt: r2(ys.reduce((n, x) => n + (+x.cxCounted || 0), 0)) };
   }
-  const xs = f.ors.filter((x) => x.officerId === officerId && x.status === 'cancelled' && !x.bnLine && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z && keep(x));
+  const xs = orsOf(f, officerId).filter((x) => x.status === 'cancelled' && !x.bnLine && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z && keep(x));
   let amt = 0; xs.forEach((x) => { const b = f.booklets.find((y) => y.id === x.bookletId) || f.booklets.find((y) => y.officerId === officerId && !y.noSerial && sameF(fk, y.form) && y.from <= +x.serial && +x.serial <= y.to);
     amt += (maxSer(x) - +x.serial + 1) * (b ? faceOfBk(b) : faceOfBk({ form: remForm(fk) })); });
   return { rs: mergeRanges(xs.map((x) => [+x.serial, maxSer(x)])), amt: r2(amt) };
@@ -228,7 +235,7 @@ function seriesOf(f, o, exam, g, K, toLO, cbook) {
 // Cancelled ORs of a series of a form without money value with no amount typed: a hint when the series does not match.
 function cxHint(f, officerId, a, z, fk) {
   if (MV_FORMS.includes(remForm(fk))) return '';
-  const ys = f.ors.filter((x) => x.officerId === officerId && x.status === 'cancelled' && !x.bnLine && !(+x.cxCounted > 0) && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
+  const ys = orsOf(f, officerId).filter((x) => x.status === 'cancelled' && !x.bnLine && !(+x.cxCounted > 0) && sameF(fk, x.form) && +x.serial >= a && maxSer(x) <= z);
   return ys.length ? `Cancelled OR ${rangesText(mergeRanges(ys.map((x) => [+x.serial, maxSer(x)]))).replace(/ – /g, '–')} in this series. Was it counted? Type its amount in Edit.` : '';
 }
 // ORs already encoded: the message says where. Those under another officer or auditee (e.g. from a wrong Audit Setup)
@@ -2038,7 +2045,7 @@ export function presentedAll(f, m, ownId) {
   if (!m || !m.collectorId || !m.from || (m.serList && m.serList.length > 1) || formOfSer(m) === 'cashbn') return null;
   const a = +m.from, z = +(m.to || m.from), fk = formOfSer(m);
   if (!(a > 0) || z < a || z - a > 5000) return null;
-  const ors = f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && !x.bnLine && sameF(fk, x.form) && +x.serial <= z && maxSer(x) >= a);
+  const ors = orsOf(f, m.collectorId).filter((x) => x.status !== 'cancelled' && !x.bnLine && sameF(fk, x.form) && +x.serial <= z && maxSer(x) >= a);
   const amtIn = (rs) => r2(ors.filter((x) => rs.some(([p, q]) => +x.serial >= p && maxSer(x) <= q)).reduce((n, x) => n + rawAmt(x), 0));
   const parts = []; let taken = [];
   // In another RCD of this LO.
@@ -2051,7 +2058,7 @@ export function presentedAll(f, m, ownId) {
   // ORs of it in another of the collector's RCDs (the RCD the line goes with has ORs).
   const fd = ownId ? f.reports.find((r) => r.id === ownId)?.fund : undefined;
   const cr = m.colReportId ? f.reports.find((r) => r.id === m.colReportId) : fd !== undefined ? colRepOf(f, m, fd || '') : null;
-  if (cr && ors.some((x) => x.reportId === cr.id)) {
+  if (cr && orsIn(f, cr.id).length) {
     const by = new Map(); ors.filter((x) => x.reportId && x.reportId !== cr.id && !taken.some(([p, q]) => +x.serial >= p && maxSer(x) <= q)).forEach((x) => { const g = by.get(x.reportId) || []; g.push([+x.serial, maxSer(x)]); by.set(x.reportId, g); });
     by.forEach((rs0, rid) => { const rr = f.reports.find((r) => r.id === rid), rs = mergeRanges(rs0); if (rr && !repBefore(rr, cr)) return; parts.push({ rs, where: rr ? repName(rr, rr.kind || 'RCD') : 'another report', amt: amtIn(rs) }); taken = taken.concat(rs); });
   }
@@ -2102,8 +2109,8 @@ function remCheck0(f, m, ownId) {
   // From the collector's own report: its ORs; else the ORs of the collector in the range.
   const rr = m.colReportId ? f.reports.find((r) => r.id === m.colReportId) : null, one = !!rr && (rr.deposits || []).filter((d) => !d.fromLO && !d.bankAuto).length === 1;
   const xs = one && f.ors.some((x) => x.reportId === m.colReportId) ? f.ors.filter((x) => x.reportId === m.colReportId && x.status !== 'cancelled')
-    : m.serList && m.serList.length > 1 ? f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && m.serList.some(([p, q]) => +x.serial >= p && maxSer(x) <= q))
-    : f.ors.filter((x) => x.officerId === m.collectorId && x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
+    : m.serList && m.serList.length > 1 ? orsOf(f, m.collectorId).filter((x) => x.status !== 'cancelled' && m.serList.some(([p, q]) => +x.serial >= p && maxSer(x) <= q))
+    : orsOf(f, m.collectorId).filter((x) => x.status !== 'cancelled' && +x.serial >= a && maxSer(x) <= z);
   if (!xs.length) return '<span class="pill p-flag">Collections not yet encoded</span>';
   const t = r2(xs.reduce((n, x) => n + rawAmt(x), 0)), d = r2((+m.amount || 0) - t);
   if (Math.abs(d) < 0.005) return '<span class="pill p-done">ORs agree</span>';
