@@ -179,9 +179,9 @@ export async function loadForms() {
   const remNos = {}, remBn = [];
   const bnTake = {};
   [...out.ors.filter((o) => o.bnLine), ...remBn].sort((x, y) => String(x.date).localeCompare(String(y.date)) || String(x.id).localeCompare(String(y.id))).forEach((o) => {
-    const b = bkById.get(o.bookletId); o.bnNos = [];
+    const b = bkById.get(o.bookletId); o.bnRs = [];   // the pieces taken, as ranges [from, to] (a line can be thousands of pieces)
     if (o.rem) { if (b) { const left = bnTake[b.id] = bnTake[b.id] || (Array.isArray(b.unusedAtStart) ? b.unusedAtStart.map((r) => [r[0], r[1]]) : [[b.from, b.to]]);
-      let need = o.pcs; while (need > 0 && left.length) { const r = left[0], k = Math.min(need, r[1] - r[0] + 1); for (let i = 0; i < k; i++) (remNos[b.id] = remNos[b.id] || []).push({ n: r[0] + i, d: o.date, bn: true }); r[0] += k; need -= k; if (r[0] > r[1]) left.shift(); } }
+      let need = o.pcs; while (need > 0 && left.length) { const r = left[0], k = Math.min(need, r[1] - r[0] + 1); (remNos[b.id] = remNos[b.id] || []).push({ n: r[0], z: r[0] + k - 1, d: o.date, bn: true }); r[0] += k; need -= k; if (r[0] > r[1]) left.shift(); } }
       return; }
     o.range = true;
     if (!b) { o.serial = 0; o.serialTo = 0; return; }
@@ -191,14 +191,14 @@ export async function loadForms() {
       return { un, used: Array.isArray(b.unusedAtStart) ? subtractRanges([[b.from, b.to]], b.unusedAtStart).map((r) => [r[0], r[1]]) : [], d0: b.beginDate || (b.issuedAsOf ? b.issuedDate : '') }; })();
     const left = pools.d0 && o.date && o.date <= pools.d0 && pools.used.length ? pools.used : pools.un;
     let need = +o.pcs || 0;
-    while (need > 0 && left.length) { const r = left[0], k = Math.min(need, r[1] - r[0] + 1); for (let i = 0; i < k; i++) o.bnNos.push(r[0] + i); r[0] += k; need -= k; if (r[0] > r[1]) left.shift(); }
+    while (need > 0 && left.length) { const r = left[0], k = Math.min(need, r[1] - r[0] + 1); o.bnRs.push([r[0], r[0] + k - 1]); r[0] += k; need -= k; if (r[0] > r[1]) left.shift(); }
     o.bnShort = need;   // pieces beyond what the booklet has left
-    o.serial = o.bnNos[0] || b.to + 1; o.serialTo = o.bnNos[o.bnNos.length - 1] || o.serial;
+    o.serial = o.bnRs.length ? o.bnRs[0][0] : b.to + 1; o.serialTo = o.bnRs.length ? o.bnRs[o.bnRs.length - 1][1] : o.serial;
   });
   // Numbers encoded in Collections & Deposits (issued or cancelled) are used numbers of their booklet.
   const byBk = {}; out.ors.forEach((o) => {
     if (!o.range) { if (o.bookletId) (byBk[o.bookletId] = byBk[o.bookletId] || []).push({ n: o.serial, d: o.date }); return; }
-    if (o.bnLine) { (o.bnNos || []).forEach((n) => (byBk[o.bookletId] = byBk[o.bookletId] || []).push({ n, d: o.date, bn: true, beg: !!o.beg })); return; }
+    if (o.bnLine) { (o.bnRs || []).forEach(([a, z]) => (byBk[o.bookletId] = byBk[o.bookletId] || []).push({ n: a, z, d: o.date, bn: true, beg: !!o.beg })); return; }
     // A line by OR range (from a cashbook): each number of the range is used, in whichever booklet holds it.
     const bks = out.booklets.filter((b) => b.form === o.form && !b.noSerial && (b.officerId === o.officerId || b.id === o.bookletId));
     for (let n = +o.serial; n <= +o.serialTo && n - o.serial < 5000; n++) { const b = bks.find((x) => x.from <= n && n <= x.to); if (b) (byBk[b.id] = byBk[b.id] || []).push({ n, d: o.date, rg: true, beg: !!o.beg }); }
@@ -233,7 +233,7 @@ function rawUnused(b, date, strict = false) {
   if (Array.isArray(b.unusedAtStart)) base = b.unusedAtStart.map((r) => [r[0], r[1]]);
   else if (b.usedBefore) base = b.usedBefore <= b.to ? [[Math.max(b.from, b.usedBefore), b.to]] : [];   // older entries: first unused number
   else base = [[b.from, b.to]];
-  const cut = (b.orNos || []).filter((x) => !date || (strict ? x.d < date : x.d <= date)).map((x) => [x.n, x.n]);
+  const cut = (b.orNos || []).filter((x) => !date || (strict ? x.d < date : x.d <= date)).map((x) => [x.n, x.z ?? x.n]);   // cash tickets: a range per line
   return cut.length ? subtractRanges(base, cut) : base;
 }
 const unusedRanges = (b) => (b.status === 'lost' ? [] : rawUnused(b));
@@ -1880,7 +1880,7 @@ export function saafRows(f, officerId, exam, from, to, advs = []) {
       // before the cut-off is entered, the check Nos. of the cash advances (and beginning checks) count as issued.
       const caUsed = b.form === 'chk' && count === null ? mergeRanges(advs.filter((a) => a.officerId === officerId && (!a.date || a.date <= to)).map((a) => parseInt(String(a.checkNo || '').replace(/\D/g, ''), 10))
         .filter((n) => n >= b.from && n <= b.to).map((n) => [n, n])) : [];
-      const end = b.status === 'lost' ? [] : b.form === 'chk' && count !== null ? count : b.form === 'chk' ? subtractRanges(subtractRanges([...beg, ...rec], caUsed), (b.orNos || []).filter((x) => x.d && x.d <= to).map((x) => [x.n, x.n])) : rawUnused(b, to);
+      const end = b.status === 'lost' ? [] : b.form === 'chk' && count !== null ? count : b.form === 'chk' ? subtractRanges(subtractRanges([...beg, ...rec], caUsed), (b.orNos || []).filter((x) => x.d && x.d <= to).map((x) => [x.n, x.z ?? x.n])) : rawUnused(b, to);
       if (!beg.length && !rec.length && !end.length && !(count && count.length)) return;
       const issued = subtractRanges([...beg, ...rec], np || !count ? end : count);
       out.push({ np, remarks: np ? 'Not presented' : '', id: b.id, form: b.form, name: FORM_SHORT[b.form] || b.form, booklet: [b.from, b.to], ns: !!b.noSerial, bn: b.bn, face: faceOf(b), beg, rec, issued, end, count,

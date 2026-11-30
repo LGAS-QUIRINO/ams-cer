@@ -335,7 +335,10 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
   const typed = (v) => v !== null && v !== undefined && String(v).trim() !== '' && !!num(v);
   // The opening of a chain: typed on its first report, else the Audit Setup beginning; a typed one that differs is noted.
   const opening = (r, kind, fund) => { const s = begSetup(kind, fund); if (r && typed(r.begTyped)) return { v: num(r.begTyped), s, typed: true }; return { v: s || 0, s, setup: !!s }; };
-  const encoded = {}; f.ors.forEach((x) => { const st = (encoded[x.form] = encoded[x.form] || new Set()); serialsOf(x).forEach((n) => st.add(n)); });
+  // The numbers encoded, per form (numbers of a series not yet encoded): worked out once, when first needed; cash ticket
+  // (Booklet No.) lines are left out (their pieces have no printed numbers; a line can be thousands of pieces).
+  let enc0 = null;
+  const encodedOf = () => { if (enc0) return enc0; enc0 = {}; f.ors.forEach((x) => { if (x.bnLine) return; const st = (enc0[x.form] = enc0[x.form] || new Set()); serialsOf(x).forEach((n) => st.add(n)); }); return enc0; };
   // Records saved earlier with lines shown from the other side (fromLO / fromCol): those lines are made again on loading.
   const clean = (r) => (r ? { ...r, deposits: (r.deposits || []).filter((d) => !d.fromLO && !d.bankAuto), remittances: (r.remittances || []).filter((m) => !m.fromCol) } : r);
   const noKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^(SCR|RCD|SCD)(NO)?/, '');
@@ -418,7 +421,7 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
     const byForm = {}; list.filter((x) => !x.bnLine).forEach((x) => { (byForm[x.form] = byForm[x.form] || []).push(x.serial, maxSer(x)); });
     if (!rs.length) Object.entries(byForm).forEach(([k, ns]) => {
       const lo = Math.min(...ns), hi = Math.max(...ns); const miss = [];
-      if (hi - lo < 5000) for (let n = lo; n <= hi; n++) if (!encoded[k].has(n)) miss.push([n, n]);
+      if (hi - lo < 5000) for (let n = lo; n <= hi; n++) if (!(encodedOf()[k] && encodedOf()[k].has(n))) miss.push([n, n]);
       if (miss.length) fig.issues.push(`Missing ${FORM_SHORT[k] || k} in the range: ${rangesText(mergeRanges(miss))}.`);
     });
     // ORs whose numbers are in no booklet of this officer (same form) in the Forms Register: never received, or a typing mistake.
@@ -443,7 +446,7 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
       // Numbers used at the last cash exam (beginning booklet, not encoded): presented then; not "not encoded"; their value
       // (forms with money value) is part of the series as remitted (shown as already presented).
       const sb = serBefore(f, o.id, a, z, d.form || mineBk[0]?.form || ''), isPre = (n) => sb.rs.some(([p, q]) => n >= p && n <= q);
-      const miss = []; for (let n = a; n <= z; n++) if (!isPre(n) && mineBk.some((b) => b.from <= n && n <= b.to && !(encoded[b.form] && encoded[b.form].has(n)))) miss.push([n, n]);
+      const miss = []; for (let n = a; n <= z; n++) if (!isPre(n) && mineBk.some((b) => b.from <= n && n <= b.to && !(encodedOf()[b.form] && encodedOf()[b.form].has(n)))) miss.push([n, n]);
       // Cancelled pieces (forms with money value): counted only when the amount includes them (it does not match without).
       const sc = serCancelled(f, o.id, a, z, d.form || mineBk[0]?.form || ''), am0 = +d.amount || 0, okW = Math.abs(r2(tot + sb.amt) - am0) <= 0.004;
       const cxIn = !okW && sc.amt > 0.004 && Math.abs(r2(tot + sb.amt + sc.amt) - am0) <= 0.004;
