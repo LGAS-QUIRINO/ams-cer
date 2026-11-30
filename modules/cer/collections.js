@@ -1102,6 +1102,23 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
 /* ---------- wiring ---------- */
 function wireAll(c) {
   const { refs, f, audit, K, o, cur, curFund, selId, isLO, enc } = c;
+  // An entry saved from the entry line: added to the Encoded ORs list at once, without drawing the screen again (on a big
+  // auditee that takes long); the checks, totals elsewhere and the rest wait for Refresh. false: the screen is drawn again.
+  const fastRow = (rec, label) => {
+    const tb = $('table.cd-ors tbody'); if (!tb) return false;
+    const n = $$('tr[data-or]', tb).length, amt = rec.status === 'cancelled' ? 0 : +rec.amount || 0, ncol = $$('table.cd-ors thead th').length;
+    const parts = (rec.items || []).map((q) => partOf(rec.form, q.p)).join('; ');
+    const cells = [...(enc ? ['<td></td>'] : []), `<td>${n + 1}</td>`, `<td class="mono">${esc(label)} <span class="pill p-flag" title="Saved; checked at Refresh">new</span></td>`, `<td>${esc(fmtDate(rec.date))}</td>`,
+      `<td>${rec.status === 'cancelled' ? '<span class="dim">—</span>' : esc(parts)}</td>`, `<td class="r">${money(amt)}</td>`,
+      `<td><span class="pill ${rec.status === 'cancelled' ? 'p-stock' : 'p-done'}">${rec.status === 'cancelled' ? 'Cancelled' : 'Issued'}</span></td>`];
+    while (cells.length < ncol) cells.push('<td></td>');
+    tb.insertAdjacentHTML('beforeend', `<tr class="cd-newrow">${cells.join('')}</tr>`);
+    const box = $('.cd-orscroll'); if (box) box.scrollTop = box.scrollHeight;
+    const tot = $('.cd-total b'); if (tot) { const v = num(tot.textContent.replace(/[^\d.,-]/g, '')) || 0; tot.textContent = `₱ ${money(r2(v + amt))}`; }
+    const ts = $('.cd-tab[data-tab="col"] small, .cd-tab[data-tab="col"] .cd-tabsub'); if (ts) { const m = ts.textContent.match(/([\d,]+) ORs?[^₱]*₱\s*([\d,.]+)/); if (m) { const k = (+m[1].replace(/,/g, '')) + 1; ts.textContent = `${k} OR${k === 1 ? '' : 's'} · ₱ ${money(r2((num(m[2]) || 0) + amt))}`; } }
+    if (!$('#cd-refresh')) { const tabs = $('.cd-tabs'); if (tabs) tabs.insertAdjacentHTML('beforebegin', '<div class="cd-info cd-stale">Checks not updated since your last entry (ORs agree, Already presented, ⚠, the summary). <button class="btn sm primary" type="button" id="cd-refresh">Refresh</button></div>'); const rb = $('#cd-refresh'); if (rb) rb.onclick = () => window.dispatchEvent(new Event('ams-refresh-request')); }
+    return true;
+  };
   // A remittance recorded by the Liquidating Officer (wrong line): removed from the LO's records, from here (auditor, admin).
   // The collector's RCD made only from it (no OR, no other LO line) goes with it.
   $$('[data-gorep]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); go({ r: a.dataset.gorep }); }; });
@@ -1837,7 +1854,11 @@ function wireAll(c) {
       $('#bn-enter').disabled = true;
       try {
         Object.assign(LASTC, { date, bnBk: b.id, bnPart: p, form: 'cashbn' });
-        lightOn(o); await store.save('cer_ors', newId('ceror'), rec, by(refs));
+        lightOn(o); await store.save('cer_ors', newId('ceror'), rec, by(refs), { quiet: true });
+        if (fastRow(rec, `BN. ${b.bn} · ${q.toLocaleString('en-US')} pcs`)) {
+          const op = bkSel.selectedOptions[0]; if (op) { const lf = Math.max(0, left() - q); op.dataset.left = lf; op.textContent = op.textContent.replace(/[\d,]+ pcs left/, `${lf.toLocaleString('en-US')} pcs left`); }
+          pcsIn.value = ''; amtIn.value = '';
+        } else emitChange('local');
         toast(`BN. ${b.bn} · ${q} pcs · ₱${money(amt)} saved.`, 'ok');
         setTimeout(() => { const el = $('#bn-date'); if (el) el.focus(); }, 80);
       } finally { const btn = $('#bn-enter'); if (btn) btn.disabled = false; }
@@ -1932,7 +1953,14 @@ function wireAll(c) {
         else next = n + 1;
       }
       Object.assign(LASTC, { form, bookletId: nextBk, serial: next, date, focus: 'date', goMiss: !!c.rMode });   // an RCD with a range: the next number not yet encoded
-      lightOn(o); await store.save('cer_ors', newId('ceror'), orData(c, b, n, date, st, items), by(refs));
+      const recO = orData(c, b, n, date, st, items);
+      lightOn(o); await store.save('cer_ors', newId('ceror'), recO, by(refs), { quiet: true });
+      // Same booklet: the next number filled in at once; another booklet (or none): the screen is drawn again.
+      if ((LASTC.bookletId || '') === (b ? b.id : (LASTC.bookletId || '')) && fastRow(recO, String(n))) {
+        orIn.value = LASTC.serial || ''; $$('.cd-prow', rows).forEach((r, k) => { if (k) r.remove(); else { const pp = $('.cd-p', r), aa = $('.cd-a', r); if (pp && !FIXED_PART[form]) pp.value = ''; if (aa) aa.value = ''; } });
+        const stx = $('#cd-st') || null; if (stx && stx.value) stx.value = 'issued';
+        setTimeout(() => { const el = LASTC.focus === 'or' ? orIn : dateIn; if (el) el.focus(); LASTC.focus = ''; }, 30);
+      } else emitChange('local');
       toast(`OR ${n} saved.`, 'ok');
     } finally { enter.disabled = false; }
   };
