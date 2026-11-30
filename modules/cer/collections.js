@@ -12,7 +12,7 @@
 //                                 remittances[{ date, collectorId, reportId, reportNo, amount }] }
 //                id 'nyr|<officerId>|<fund>' (pending: true) holds the deposits and remittances not yet reported.
 //   cer_settings 'funds|<lguId>' { list }  the auditee's funds (General Fund, Special Education Fund, Trust Fund, plus any added)
-import { store, newId, emitChange } from '../../js/store.js';
+import { store, newId, emitChange, dataV } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { FORMS, fixBrgyForm, hasRole, isAuditor, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, personKey, samePerson } from './cer.js';
 import { loadForms, FORM_SHORT, exportXlsx, rangesText, mergeRanges, bookletUnused, countRanges, loadXlsx, excelDate, faceOf as faceOfBk, MV_FORMS, subtractRanges } from './forms.js';
@@ -122,6 +122,8 @@ const KSEL = {};   // the report type shown per officer (SCD / RCD or SCR), reme
 const KIND_PICK = { SCD: 'SCD – Collections and Deposits', RCD: 'RCD – Collections and Deposits', SCR: 'SCR – Collections and Remittances' };   // deposits register: all of the officer, or the selected report
 // Light redraw while encoding (ORs, an LO's remittance lines): after a save from the entry line the checks are not worked
 // out again (series checks, Already presented, ⚠, the summary boxes) until Refresh, or another RCD / tab / officer is opened.
+const FC = { v: -1, f: null };                       // records read for Collections, at data version v
+const CHK = { v: -1, ov: new Map(), lo: new Map() };   // each RCD's ⚠ (Overstated, needs checking), at data version v
 let LIGHT = null;      // the officer being encoded (set by a save from the entry line)
 let LIGHTNOW = false;  // this redraw is light
 const lightOn = (o) => { LIGHT = o.id; };
@@ -563,8 +565,10 @@ async function crossFundFix(f, refs, lguId) {
 /* ---------- screen ---------- */
 export async function collectionsView(ctx) {
   const { refs, q } = ctx;
-  const f = await loadForms();
-  f.reports = tagSameDay((await store.list('cer_reports')).map(flat));
+  // The records read once and kept while nothing is saved or synced (moving from one RCD to another reads nothing again).
+  let f; if (FC.f && FC.v === dataV()) f = FC.f;
+  else { const v0 = dataV(); f = await loadForms(); f.reports = tagSameDay((await store.list('cer_reports')).map(flat)); FC.f = v0 === dataV() ? f : null; FC.v = v0; }
+  if (CHK.v !== dataV()) { CHK.v = dataV(); CHK.ov.clear(); CHK.lo.clear(); }
   BKS = f.booklets;
   const crumb = 'Collections & Deposits';
   const hello = (extra = '') => `<div class="hello"><div><h1>Collections &amp; Deposits</h1><p>Encode each OR as printed on the receipt in hand, then the deposits. Barangays file an SCD (Summary of Collections and Deposits) for AF 51 and an SCR (Summary of Collections and Remittances) for CTC remitted to the MTO; the LGU and PLGU file an RCD (Report of Collections and Deposits).</p></div>${extra}</div>`;
@@ -735,7 +739,8 @@ export async function collectionsView(ctx) {
   const loOnly = isLO && !forms.length;
   // ⚠ exactly when a line of "In this RCD" has a Check that is not green (ORs not encoded, amount differs, not in the Forms
   // Register, range to check). A line with no OR range: its report's collections not yet encoded, or its lines added up differ.
-  const loChk = (g) => { if (LIGHTNOW) return false;
+  const loChk = (g) => { if (LIGHTNOW) return false; const ck = `${exam.id}|${g.id}`; if (CHK.lo.has(ck)) return CHK.lo.get(ck); const t = loChk0(g); CHK.lo.set(ck, t); return t; };
+  const loChk0 = (g) => {
     if (!loOnly) return false;
     const rems = (g.rec?.remittances || []).filter((m) => m.collectorId);
     if (rems.some((m) => /p-flag|p-bad/.test(remCheck(f, m, g.id)))) return true;
@@ -744,7 +749,8 @@ export async function collectionsView(ctx) {
   };
   // Overstated: the RCD reports more than it should (pieces already presented, or cancelled ones counted). A finding, not
   // work to do: a red tag beside the RCD No., the details on hover; the list order does not change.
-  const ovTag = (g) => { if (LIGHTNOW || g.pending || isRem) return ''; const R = seriesOf(f, o, exam, g, K, !!exam.remitToLO, exam.records === 'cashbook'); if (!R.lgSer) return '';
+  const ovTag = (g) => { if (LIGHTNOW || g.pending || isRem) return ''; const ck = `${exam.id}|${g.id}`; if (CHK.ov.has(ck)) return CHK.ov.get(ck); const t = ovTag0(g); CHK.ov.set(ck, t); return t; };
+  const ovTag0 = (g) => { const R = seriesOf(f, o, exam, g, K, !!exam.remitToLO, exam.records === 'cashbook'); if (!R.lgSer) return '';
     const ov = r2(R.perTot - R.shouldTot); if (ov <= 0.004) return '';
     const fl = (x) => (x.fk ? remFormName(x.fk) + ' ' : ''), pr = R.sers.flatMap((x) => x.prev.map((p) => `· ${fl(x)}${p.nums} · ${p.rep} · ${p.noAmt ? 'not encoded' : '₱' + money(p.amt)}`)), cx = R.sers.filter((x) => x.cx.amt > 0.004).map((x) => `· ${fl(x)}${x.cx.nums} · ₱${money(x.cx.amt)}`);
     const tip = [...(pr.length ? [`₱${money(R.prevTot)} already presented:`, ...pr] : []), ...(cx.length ? [`₱${money(R.cxTot)} cancelled (no collection):`, ...cx] : []), `Reports ₱${money(R.perTot)} · should be ₱${money(R.shouldTot)}`].join('\n');

@@ -7,7 +7,12 @@ import { seedData, DEMO_ADMIN } from './seed.js';
 
 const listeners = new Set();
 export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-export const emitChange = (src) => listeners.forEach((fn) => fn(src));
+// Data version: goes up on every save on this device and on every change announced (sync, refused changes). Screens may keep
+// what they read while it stays the same (e.g. Collections, when moving from one RCD to another).
+let V = 0;
+export const dataV = () => V;
+export const bumpData = () => { V++; };
+export const emitChange = (src) => { V++; listeners.forEach((fn) => fn(src)); };
 
 export const newId = (prefix) => prefix + '-' + (crypto.randomUUID ? crypto.randomUUID().slice(0, 13) : Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
 
@@ -28,6 +33,7 @@ export const store = {
   async get(table, id) { return db.get('records', [table, id]); },
   // quiet: true skips the screen refresh (used by imports that save many records; they call emitChange once at the end).
   async save(table, id, data, by = '', { deleted = false, quiet = false } = {}) {
+    V++;
     const cur = await db.get('records', [table, id]);
     const now = new Date().toISOString();
     if (DEMO) {

@@ -3,7 +3,7 @@
 import { CONFIG } from './config.js';
 import { db } from './db.js';
 import { call } from './api.js';
-import { emitChange } from './store.js';
+import { emitChange, bumpData } from './store.js';
 import { auth } from './auth.js';
 
 export const syncState = { status: 'idle', pending: 0, message: '', problems: [], lastSync: null };
@@ -41,7 +41,7 @@ async function doSync() {
           // The database only confirms this device's own save: nothing on screen changes, so no redraw.
           const local = await db.get('records', [r.table, r.id]);
           const same = local && JSON.stringify(local.data) === JSON.stringify(r.record.data) && !!local.deleted === !!r.record.deleted;
-          await db.del('outbox', [r.table, r.id]); await db.put('records', { table: r.table, ...r.record, pending: false });
+          await db.del('outbox', [r.table, r.id]); await db.put('records', { table: r.table, ...r.record, pending: false }); bumpData();
           if (!same) changed = true;
         } else if (still) { still.baseVersion = r.record.version; await db.put('outbox', still); }
         continue;
@@ -52,6 +52,7 @@ async function doSync() {
       if (r.record) await db.put('records', { table: r.table, ...r.record, pending: false });
       else if (sent && sent.base) await db.put('records', { table: r.table, id: r.id, ...sent.base, pending: false });
       else if (local && local.version === 0) await db.del('records', [r.table, r.id]);
+      bumpData();
       problems.push(`${what}: ${r.status === 'conflict' ? `${r.record && r.record.updatedBy ? r.record.updatedBy : 'Someone else'} saved this first, so your change was not saved.` : `not saved. ${r.error}`} The copy in the database is shown again.`);
       changed = true;
     }
@@ -66,7 +67,7 @@ async function doSync() {
       if (queued.has(table + '|' + rec.id)) continue;           // this device's unsent change wins until it is sent
       const local = await db.get('records', [table, rec.id]);
       if (local && !local.pending && local.version === rec.version) continue;
-      await db.put('records', { table, ...rec, pending: false });
+      await db.put('records', { table, ...rec, pending: false }); bumpData();
       changed = true;
     }
   }
