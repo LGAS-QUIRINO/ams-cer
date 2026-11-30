@@ -87,7 +87,8 @@ export function fundSplit(A, key) {
 // detail per form is in Annex C.1. Same figures: the collection columns' movements put together.
 export function oneColl(A) {
   if (!A || !A.lgu || A.lgu.data.kind === 'barangay') return A;
-  const cs = A.st.filter((x) => x.key !== 'ca'); if (cs.length < 2) return A;
+  const cs = A.st.filter((x) => x.key !== 'ca'); if (!cs.length) return A;
+  if (cs.length === 1) return { ...A, st: A.st.map((x) => (x.key === 'ca' ? x : { ...x, label: 'Collections' })) };
   const sum = (k) => (cs.some((x) => x[k] === null || x[k] === undefined) && (k === 'inv' || k === 'sh') ? null : r2(cs.reduce((n, x) => n + (x[k] || 0), 0)));
   const one = { key: 'col-ALL', kind: cs[0].kind, label: 'Collections', beg: sum('beg'), debit: sum('debit'), credit: sum('credit'), balance: sum('balance'), inv: sum('inv'), sh: sum('sh') };
   const mv = { beg: r2(cs.reduce((n, x) => n + A.moves[x.key].beg, 0)), list: cs.flatMap((x) => A.moves[x.key].list).sort((a, b) => a.date.localeCompare(b.date)), gf: A.moves[cs[0].key].gf };
@@ -110,8 +111,8 @@ export function soaForms(A) {
   const forms = [...new Set(ents.map((e) => e.form))].sort((a, b) => (ORDER.indexOf(a) < 0 ? 99 : ORDER.indexOf(a)) - (ORDER.indexOf(b) < 0 ? 99 : ORDER.indexOf(b)));
   const by = (ls) => { const o = {}; ls.forEach((e) => { o[e.form] = r2((o[e.form] || 0) + e.amt); }); return o; };
   const mName = (m) => `${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][+m.slice(5) - 1]} ${m.slice(0, 4)}`;
-  const fs = fundSplit(A1, 'col-ALL');
-  const gf = A1.moves['col-ALL'].gf || '';
+  const fs = fundSplit(A1, x.key);
+  const gf = A1.moves[x.key].gf || '';
   const blk = (fund, g) => { const mine = ents.filter((e) => !fund || (e.fund || gf) === fund);
     return { fund, rows: [{ kind: 'beg', label: `Balance, ${fmtDate(from)}`, by: by(mine.filter((e) => !inS(e.date))), d: g.pd, c: g.pc, b: g.start },
       ...g.lines.map((l) => ({ kind: 'm', label: mName(l.m), by: by(mine.filter((e) => inS(e.date) && at(e.date).startsWith(l.m))), d: l.d, c: l.c, b: l.b })),
@@ -119,7 +120,7 @@ export function soaForms(A) {
   let blocks;
   if (fs) blocks = fs.map((g) => blk(g.fund, g));
   else { // one fund: the statement's months
-    const mv = A1.moves['col-ALL'], sm = (ls, k) => r2(ls.reduce((n, y) => n + (y[k] || 0), 0)), pre = mv.list.filter((y) => !inS(y.date));
+    const mv = A1.moves[x.key], sm = (ls, k) => r2(ls.reduce((n, y) => n + (y[k] || 0), 0)), pre = mv.list.filter((y) => !inS(y.date));
     const pd = sm(pre, 'debit'), pc = sm(pre, 'credit'), start = r2(mv.beg + pd - pc); let run = start;
     const lines = [...new Set(mv.list.filter((y) => inS(y.date)).map((y) => y.date.slice(0, 7)))].sort().map((m) => { const ls = mv.list.filter((y) => inS(y.date) && y.date.startsWith(m)), d = sm(ls, 'debit'), c = sm(ls, 'credit'); run = r2(run + d - c); return { m, d, c, b: run }; });
     blocks = [blk('', { pd, pc, start, lines, d: sm(mv.list, 'debit'), c: sm(mv.list, 'credit'), bal: x.balance })];
