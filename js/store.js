@@ -12,7 +12,11 @@ export const onChange = (fn) => { listeners.add(fn); return () => listeners.dele
 let V = 0;
 export const dataV = () => V;
 export const bumpData = () => { V++; };
-export const emitChange = (src) => { V++; listeners.forEach((fn) => fn(src)); };
+// The saves made on this device, by data version (the last few hundred): a screen can add them to what it read instead of
+// reading everything again (Collections while encoding). A change from the sync is not listed: it means reading again.
+const SAVES = [];
+export const savesSince = (v) => { if (v >= V) return []; const out = SAVES.filter((x) => x.v > v); return out.length === V - v ? out : null; };
+export const emitChange = (src) => listeners.forEach((fn) => fn(src));
 
 export const newId = (prefix) => prefix + '-' + (crypto.randomUUID ? crypto.randomUUID().slice(0, 13) : Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
 
@@ -33,7 +37,7 @@ export const store = {
   async get(table, id) { return db.get('records', [table, id]); },
   // quiet: true skips the screen refresh (used by imports that save many records; they call emitChange once at the end).
   async save(table, id, data, by = '', { deleted = false, quiet = false } = {}) {
-    V++;
+    V++; SAVES.push({ v: V, table, id, data, deleted }); if (SAVES.length > 500) SAVES.shift();
     const cur = await db.get('records', [table, id]);
     const now = new Date().toISOString();
     if (DEMO) {

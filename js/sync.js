@@ -41,7 +41,7 @@ async function doSync() {
           // The database only confirms this device's own save: nothing on screen changes, so no redraw.
           const local = await db.get('records', [r.table, r.id]);
           const same = local && JSON.stringify(local.data) === JSON.stringify(r.record.data) && !!local.deleted === !!r.record.deleted;
-          await db.del('outbox', [r.table, r.id]); await db.put('records', { table: r.table, ...r.record, pending: false }); bumpData();
+          await db.del('outbox', [r.table, r.id]); await db.put('records', { table: r.table, ...r.record, pending: false });   // sent: same data, nothing to read again
           if (!same) changed = true;
         } else if (still) { still.baseVersion = r.record.version; await db.put('outbox', still); }
         continue;
