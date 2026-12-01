@@ -12,7 +12,9 @@
 //                                 remittances[{ date, collectorId, reportId, reportNo, amount }] }
 //                id 'nyr|<officerId>|<fund>' (pending: true) holds the deposits and remittances not yet reported.
 //   cer_settings 'funds|<lguId>' { list }  the auditee's funds (General Fund, Special Education Fund, Trust Fund, plus any added)
-import { store, newId, emitChange, dataV } from '../../js/store.js';
+import { store, newId, emitChange, dataV, UNSEEN } from '../../js/store.js';
+import { syncNow, syncState } from '../../js/sync.js';
+import { DEMO } from '../../js/config.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { FORMS, fixBrgyForm, hasRole, isAuditor, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, personKey, samePerson } from './cer.js';
 import { loadForms, FORM_SHORT, exportXlsx, rangesText, mergeRanges, bookletUnused, countRanges, loadXlsx, excelDate, faceOf as faceOfBk, MV_FORMS, subtractRanges } from './forms.js';
@@ -654,7 +656,7 @@ export async function collectionsView(ctx) {
     realIds.length ? `<optgroup label="Submitted ${usedKinds.join(' / ')}">${realIds.map((id) => fig.byId[id]).sort((a, b) => String(b.rec.date).localeCompare(String(a.rec.date))).map((g) => `<option value="${esc(g.id)}" ${g.id === selId ? 'selected' : ''}>${esc(label(g))}</option>`).join('')}</optgroup>` : ''].join('');
   // Parts 1–3 as tabs in one row: the chosen part shows below; the summary under them always stays.
   const tabs = (list) => { const on = list.find(([k]) => OPEN[k])?.[0] || 'col';
-    return `${LIGHTNOW ? '<div class="cd-info cd-stale">Checks not updated since your last entry (ORs agree, Already presented, ⚠, the summary). <button class="btn sm primary" type="button" id="cd-refresh">Refresh</button></div>' : ''}<div class="cd-tabs" role="tablist">${list.map(([k, t, sub], i) => `<button type="button" role="tab" class="cd-tab ${k === on ? 'on' : ''}" data-tab="${k}" aria-selected="${k === on}" aria-controls="cd-pane-${k}"><span class="cd-num">${i + 1}</span><span class="cd-tabt"><b>${t}</b><span class="cd-sub">${sub}</span></span></button>`).join('')}</div></div>
+    return `${LIGHTNOW ? '<div class="cd-info cd-stale">Checks not updated since your last entry (ORs agree, Already presented, ⚠, the summary). <button class="btn sm primary" type="button" id="cd-refresh">Refresh</button></div>' : ''}${twinBox}<div class="cd-tabs" role="tablist">${list.map(([k, t, sub], i) => `<button type="button" role="tab" class="cd-tab ${k === on ? 'on' : ''}" data-tab="${k}" aria-selected="${k === on}" aria-controls="cd-pane-${k}"><span class="cd-num">${i + 1}</span><span class="cd-tabt"><b>${t}</b><span class="cd-sub">${sub}</span></span></button>`).join('')}</div></div>
       ${list.map(([k, , , inner]) => `<section class="panel cd-pane" id="cd-pane-${k}" role="tabpanel" ${k === on ? '' : 'hidden'}><div class="cd-body">${inner}</div></section>`).join('')}`; };
   const acc = (key, title, sub, inner) => `<details class="panel cd-acc" data-acc="${key}" ${OPEN[key] ? 'open' : ''}><summary><span class="cd-num">${{ rep: 1, col: 2, dep: 3 }[key]}</span><b>${title}</b><span class="cd-sub">${sub}</span></summary><div class="cd-body">${inner}</div></details>`;
 
@@ -740,6 +742,8 @@ export async function collectionsView(ctx) {
     return grp.map(({ m, i }, k) => `<tr class="${edGrp && edGrp.some((x) => x.i === i) ? 'cd-on' : ''} ${k ? 'rm-ser' : 'rm-first'}"><td>${k ? '' : gi + 1}</td><td>${!k || m.date !== grp[0].m.date ? esc(fmtDate(m.date)) : ''}${m.beg ? ' <span class="pill p-beg">Before the period</span>' : ''}</td><td>${k ? '' : esc(colName(f, refs, m.collectorId))}</td><td>${k ? '' : esc(m.reportNo || '')}</td><td class="mono">${esc(serText(m))}</td><td class="r">${money(m.amount)}</td><td>${remCheck(f, m, selId)}</td>${enc ? `<td class="rm-act">${k ? '' : `<button class="btn sm" type="button" data-rmedit="${i}">Edit</button> `}<button class="btn sm" type="button" data-rmdel="${i}" aria-label="Remove${grp.length > 1 ? ' this series' : ''}" title="${grp.length > 1 ? 'Remove this series' : 'Remove'}">✕</button></td>` : ''}</tr>`).join('')
       + (grp.length > 1 ? `<tr class="rm-sub"><td></td><td></td><td></td><td></td><td><b>${grp.length} series</b></td><td class="r"><b>${money(r2(grp.reduce((n, x) => n + (+x.m.amount || 0), 0)))}</b></td><td></td>${enc ? '<td></td>' : ''}</tr>` : '');
   }).join('');
+  const twin = isLO && enc && !cur.pending && !LIGHTNOW ? twinRcd(selId) : null;
+  const twinBox = twin ? `<div class="cd-info cd-stale" style="background:#fff4e5;border-color:#f3c98b"><span>⚠ Encoded twice? All the lines of this ${esc(K)} are also in <a href="#" data-gorep="${esc(twin.id)}"><b>${esc(repName(twin.rec, twin.kind || K))}</b></a> (dated ${esc(fmtDate(twin.rec.date))}).</span><button class="btn sm primary" type="button" id="cd-rmtwin" data-twin="${esc(twin.id)}">Remove this duplicate ${esc(K)}</button></div>` : '';
   const remBlock = isLO ? `<div class="cd-block"><div class="cd-orhead"><h3 class="cer-h3">Remittances from the collectors <small class="dim">(the collections of ${cur.pending ? 'this Liquidating Officer' : `this ${K}`})</small></h3>${progress}</div>
       ${enc || colFree.length ? `<div class="seg rm-mode" role="group" aria-label="How to enter"><a href="#" data-rmmode="type" class="${mode === 'type' ? 'on' : ''}">Type a remittance <small>(not in the app)</small></a><a href="#" data-rmmode="tick" class="${mode === 'tick' ? 'on' : ''}">Tick from the app <small>· ${colFree.length} waiting</small></a></div>` : ''}
       <div class="rm-pane">${mode === 'tick' ? (cur.pending ? '<p class="dim">Add or choose the RCD first (tab 1), then tick its remittances here.</p>' : tickTbl) : typeLine}</div>
@@ -1136,6 +1140,31 @@ function wireAll(c) {
   // A remittance recorded by the Liquidating Officer (wrong line): removed from the LO's records, from here (auditor, admin).
   // The collector's RCD made only from it (no OR, no other LO line) goes with it.
   $$('[data-gorep]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); go({ r: a.dataset.gorep }); }; });
+  // An RCD of this LO encoded twice: removed with its lines (they stay in the other RCD). Its own ORs become Not yet in an RCD;
+  // collectors' RCDs made only from its lines are removed too (their ORs, if any, go to the same RCD made from the other one).
+  { const tb = $('#cd-rmtwin'); if (tb) tb.onclick = async () => {
+    const rec = f.reports.find((r) => r.id === selId), tw = f.reports.find((r) => r.id === tb.dataset.twin); if (!rec || !tw) return;
+    const nk = (v) => String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase(), rk = rec.kind || K, tk = tw.kind || K;
+    const ors = f.ors.filter((x) => x.reportId === rec.id), lines = (rec.remittances || []).filter((m) => !m.fromCol), ticks = (rec.colIn || []).length;
+    const dep = (r) => r2((r.deposits || []).filter((d) => !d.fromLO && !d.bankAuto).reduce((n, d) => n + (+d.amount || 0), 0)), dsum = dep(rec);
+    const usedElse = new Set(f.reports.filter((r) => r.id !== rec.id).flatMap((r) => (r.remittances || []).filter((m) => !m.fromCol && m.reportId).map((m) => m.reportId)));
+    const shells = [...new Set(lines.map((m) => m.reportId).filter(Boolean))].map((id) => f.reports.find((r) => r.id === id && r.madeFrom)).filter((sh) => sh && !usedElse.has(sh.id));
+    const twinOf = (sh) => f.reports.find((r) => r.id !== sh.id && !r.pending && r.officerId === sh.officerId && (r.kind || '') === (sh.kind || '') && (r.fund || '') === (sh.fund || '') && nk(r.no) && nk(r.no) === nk(sh.no));
+    const tn = esc(repName(tw, tk));
+    const ok = await modal({ title: `Remove ${repName(rec, rk)}?`, body: `<p style="margin:0">${esc(repName(rec, rk))}${rec.date ? `, ${esc(fmtDate(rec.date))}` : ''}: its ${lines.length + ticks} line${lines.length + ticks === 1 ? '' : 's'} are removed. They stay in <b>${tn}</b>${tw.date ? ` (${esc(fmtDate(tw.date))})` : ''}, which does not change.</p>
+        ${dsum ? `<p class="af-note">Its deposits (₱ ${money(dsum)}) are removed too. ${tn} has deposits of ₱ ${money(dep(tw))}.</p>` : ''}
+        ${ors.length ? `<p class="af-note">Its ${ors.length} OR${ors.length === 1 ? '' : 's'} become Not yet in an ${esc(rk)}.</p>` : ''}
+        ${shells.length ? `<p class="af-note">The collectors' RCDs made only from its lines (${shells.length}) are removed too; any ORs in them go to the same RCD from the other one.</p>` : ''}`,
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Remove', cls: 'primary', value: true }] });
+    if (!ok) return;
+    for (const x of ors) await store.save('cer_ors', x.id, { ...strip(x), reportId: '' }, by(refs), { quiet: true });
+    for (const sh of shells) { const t = twinOf(sh), so = f.ors.filter((x) => x.reportId === sh.id);
+      if (so.length && !t) continue;   // not a copy: kept
+      for (const x of so) await store.save('cer_ors', x.id, { ...strip(x), reportId: t.id, fund: t.fund }, by(refs), { quiet: true });
+      await store.save('cer_reports', sh.id, strip(sh), by(refs), { deleted: true, quiet: true }); }
+    await store.save('cer_reports', rec.id, strip(rec), by(refs), { deleted: true, quiet: true });
+    emitChange('local'); toast(`${repName(rec, rk)} removed; its lines stay in ${repName(tw, tk)}.`, 'ok'); go({ r: tw.id });
+  }; }
   $$('[data-rmrcd]').forEach((b) => { b.onclick = async () => {
     const rr = f.reports.find((r) => r.id === b.dataset.rmrcd); if (!rr) return;
     const rk = rr.kind || K, ors = f.ors.filter((x) => x.reportId === rr.id), who = f.officers.find((x) => x.id === rr.officerId)?.name || '';
@@ -1267,6 +1296,7 @@ function wireAll(c) {
   const putCol = async (k, on, cb) => {
     const ch = c.fig.chains[c.curKey]; if (!ch) return;
     if (on) { const m = (ch.pend.rec?.remittances || []).find((x) => x.fromCol && x.key === k), hits = m ? presentedIn(m, selId) : [];
+      if (!(await othersFirst(f, [o.id, m && m.collectorId]))) { if (cb) cb.checked = false; return; }
       if (hits.length && !(await modal({ title: 'Already presented', body: `<p style="margin:0">${esc(colName(f, refs, m.collectorId))}: ${esc(presentedText(hits))}.</p><p class="af-note">These ORs are already in another RCD. Put it in this RCD anyway?</p>`, buttons: [{ label: 'Go back', value: false }, { label: 'Save anyway', cls: 'primary', value: true }] }))) { if (cb) cb.checked = false; return; } }
     for (const g of ch.figs) {
       const r = f.reports.find((y) => y.id === g.id); if (!r) continue;
@@ -1418,7 +1448,8 @@ function wireAll(c) {
       if (JSON.stringify(want) !== JSON.stringify(have) || JSON.stringify(sh.rangeForms || []) !== JSON.stringify(want.rangeForms)) { Object.assign(sh, want); await store.save('cer_reports', sh.id, { ...strip(sh), ...want }, by(refs), { quiet: true }); }
     }
   };
-  const saveRems = async (list, quiet) => { lightOn(o);
+  const saveRems = async (list, quiet) => { if (!(await othersFirst(f, [o.id, ...list.map((m) => m.collectorId)]))) return false;
+    lightOn(o);
     const was = typedNow();
     for (const m of list) {
       if (was.some((w) => w.collectorId === m.collectorId && w.date === m.date && Math.abs(w.amount - m.amount) < 0.005 && String(w.from || '') === String(m.from || ''))) continue;
@@ -2108,6 +2139,19 @@ function presentedIn(m, ownId) {
 const repBefore = (r, own) => { if (!r || r.pending) return false; if (!own || own.pending) return true; const a = String(r.date || ''), b = String(own.date || '');
   return a < b || (a === b && String(r.no || '').localeCompare(String(own.no || ''), undefined, { numeric: true }) < 0); };
 function presentedEarlier(m, ownId) { const own = (LO_REMS.find((x) => x.id === ownId) || {}).rec; return presentedIn(m, ownId).filter((h) => repBefore(h.rec, own)); }
+// An RCD of this LO encoded twice (e.g. on two computers before either saw the other): every line of it is also in one
+// other RCD of hers dated the same or earlier (same collector and their report, or the same OR numbers). → { id, rec, kind } of that RCD, else null.
+function twinRcd(ownId) {
+  const own = LO_REMS.filter((x) => x.id === ownId && !x.m.bkLO), rec = own[0] && own[0].rec;
+  if (!own.length || !rec || rec.pending) return null;
+  const nk = (v) => String(v || '').replace(/^\s*(RCD|SCR|SCD)\s*(No\.?)?\s*/i, '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const same = (m, x) => x.collectorId === m.collectorId && ((m.reportId && x.reportId === m.reportId) || (m.colReportId && x.colReportId === m.colReportId)
+    || (nk(m.reportNo) && nk(x.reportNo) === nk(m.reportNo)) || remSers(m).some(([a, z]) => remSers(x).some(([b, y]) => b <= z && a <= y)));
+  const cands = [...new Set(LO_REMS.filter((x) => x.id !== ownId && x.rec && !x.rec.pending && !repBefore(rec, x.rec)).map((x) => x.id))];
+  for (const id of cands) { const ls = LO_REMS.filter((x) => x.id === id);
+    if (own.every(({ m }) => ls.some((x) => same(m, x.m)))) return { id, rec: ls[0].rec, kind: ls[0].kind }; }
+  return null;
+}
 const presentedText = (hits) => hits.map((h) => `${h.a === h.z ? h.a : `${h.a}–${h.z}`} in ${repName(h.rec, h.kind || 'RCD')}`).join('; ');
 // The collector's RCD of the line is credited to bank: tagged (in her RCD, deposited by the bank credit; not in her SAAF).
 function remCheck(f, m, ownId) { if (LIGHTNOW) return '<span class="dim" title="Refresh to check">…</span>'; return remCheck0(f, m, ownId) + (m && m.bkLO ? ` <span class="pill p-part" title="${esc(`The collector's RCD${m.bkNo ? ' No. ' + m.bkNo : ''} is credited to bank: counted here as received and credited to bank on the same date (not in the undeposited, not in the SAAF).`)}">Credited to bank</span>` : ''); }
@@ -2346,6 +2390,29 @@ async function sweepChains(f, fig, refs) {
   }
 }
 // Saves a new report (SCD / SCR / RCD); the records not yet in a report dated on or before it move into it.
+// Before saving a new report, LO lines or a tick: records of these officers saved on another computer that came in by sync
+// but are not on this screen yet (others' updates wait for Refresh). Encoding without seeing them made the same RCD twice,
+// so the save waits for a Refresh. A sync runs first when the last one is over 15 seconds old (waits up to 6 seconds).
+async function othersFirst(f, offIds) {
+  if (DEMO) return true;
+  if (navigator.onLine && (!syncState.lastSync || Date.now() - Date.parse(syncState.lastSync) > 15000)) await Promise.race([syncNow(), new Promise((r) => setTimeout(r, 6000))]);
+  const ids = new Set(offIds.filter(Boolean));
+  const hits = [...UNSEEN.values()].filter((r) => (r.table === 'cer_reports' || r.table === 'cer_ors') && r.data && ids.has(r.data.officerId));
+  if (!hits.length) return true;
+  const nm = (id) => f.officers.find((x) => x.id === id)?.name || 'an officer';
+  const items = [], orsBy = new Map();
+  hits.forEach((r) => { const d = r.data;
+    if (r.table === 'cer_ors') { orsBy.set(d.officerId, (orsBy.get(d.officerId) || 0) + 1); return; }
+    items.push(d.pending ? `Lines not yet in an ${esc(d.kind || 'RCD')} of ${esc(nm(d.officerId))}` : `${esc(repName(d, d.kind || 'RCD'))} of ${esc(nm(d.officerId))}${r.deleted ? ' (removed)' : ''}`); });
+  orsBy.forEach((n, id) => items.push(`${n} OR${n === 1 ? '' : 's'} of ${esc(nm(id))}`));
+  const list = [...new Set(items)], more = list.length > 8 ? `<li>and ${list.length - 8} more</li>` : '';
+  const v = await modal({ title: 'Updates from another computer', body: `<p style="margin:0">Not saved yet. Another computer saved these, not yet on your screen:</p>
+      <ul style="margin:6px 0">${list.slice(0, 8).map((x) => `<li>${x}</li>`).join('')}${more}</ul>
+      <p class="af-note">Refresh first to see them, so the same RCD or lines are not encoded twice. If yours are still needed after the Refresh, enter them again.</p>`,
+    buttons: [{ label: 'Cancel', value: false }, { label: '⟳ Refresh now', cls: 'primary', value: true }] });
+  if (v) window.dispatchEvent(new Event('ams-refresh-request'));
+  return false;
+}
 async function createReport(c, K, out) {
   const { refs, f, audit, o, fig } = c;
   const ch = fig.chains[`${K}|${out.fund}`];
@@ -2676,6 +2743,7 @@ async function reportModal(c, K, g) {
   // Ticked remittances: in this report only (taken out of the officer's other reports).
   const oneHome = async (keepId) => { if (!out.colIn) return; for (const r of f.reports.filter((y) => y.officerId === o.id && !y.pending && y.id !== keepId && (y.colIn || []).some((k) => out.colIn.includes(k))))
     await store.save('cer_reports', r.id, { ...strip(r), colIn: (r.colIn || []).filter((k) => !out.colIn.includes(k)) }, by(refs), { quiet: true }); };
+  if (isNew && !(await othersFirst(f, [o.id]))) return;
   if (isNew) { const id = await createReport(c, K, out); await oneHome(id); emitChange('local'); toast(`${repName({ kind: K, ...out })} saved.`, 'ok'); go({ r: id }); return; }
   await oneHome(g.id);
   if (out.fund !== rec.fund) for (const x of g.ors) await store.save('cer_ors', x.id, { ...strip(x), fund: out.fund }, by(refs), { quiet: true });

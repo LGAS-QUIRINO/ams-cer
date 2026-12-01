@@ -3,7 +3,7 @@
 import { CONFIG } from './config.js';
 import { db } from './db.js';
 import { call } from './api.js';
-import { emitChange, bumpData, cachePut, cacheDel } from './store.js';
+import { emitChange, bumpData, cachePut, cacheDel, UNSEEN } from './store.js';
 import { auth } from './auth.js';
 
 export const syncState = { status: 'idle', pending: 0, message: '', problems: [], lastSync: null };
@@ -68,6 +68,7 @@ async function doSync() {
       const local = await db.get('records', [table, rec.id]);
       if (local && !local.pending && local.version === rec.version) continue;
       await db.put('records', { table, ...rec, pending: false });   // kept in storage: shown after Refresh
+      UNSEEN.set(table + '|' + rec.id, { table, ...rec });
       changed = true;
     }
   }

@@ -20,7 +20,10 @@ export const emitChange = (src) => listeners.forEach((fn) => fn(src));
 // The records kept in memory, per table, as read at the last Refresh (or first use): screens read from here, not from the
 // device's storage. This device's saves go in at once; others' updates (sync) wait in storage until Refresh.
 const CACHE = new Map();   // table → Map(id → record)
-export const clearCache = () => { CACHE.clear(); V++; };
+// Others' records fetched by sync and kept in storage only (not on screen until Refresh): 'table|id' → record.
+// Checked before saving a new report or LO lines, so nothing is encoded twice on two computers.
+export const UNSEEN = new Map();
+export const clearCache = () => { CACHE.clear(); UNSEEN.clear(); V++; };
 export const cachePut = (table, rec) => { const t = CACHE.get(table); if (t) t.set(rec.id, rec); V++; };
 export const cacheDel = (table, id) => { const t = CACHE.get(table); if (t) t.delete(id); V++; };
 
@@ -41,13 +44,13 @@ export const store = {
   },
   async list(table) {
     let t = CACHE.get(table);
-    if (!t) { const rows = await db.all('records', table); if (!CACHE.has(table)) CACHE.set(table, new Map(rows.map((r) => [r.id, r]))); t = CACHE.get(table); }
+    if (!t) { const rows = await db.all('records', table); if (!CACHE.has(table)) { CACHE.set(table, new Map(rows.map((r) => [r.id, r]))); for (const k of [...UNSEEN.keys()]) if (k.startsWith(table + '|')) UNSEEN.delete(k); } t = CACHE.get(table); }
     return [...t.values()].filter((r) => !r.deleted);
   },
   async get(table, id) { const t = CACHE.get(table); return t ? t.get(id) : db.get('records', [table, id]); },
   // quiet: true skips the screen refresh (used by imports that save many records; they call emitChange once at the end).
   async save(table, id, data, by = '', { deleted = false, quiet = false } = {}) {
-    V++; SAVES.push({ v: V, table, id, data, deleted }); if (SAVES.length > 500) SAVES.shift();
+    V++; SAVES.push({ v: V, table, id, data, deleted }); if (SAVES.length > 500) SAVES.shift(); UNSEEN.delete(table + '|' + id);
     const cur = await db.get('records', [table, id]);
     const now = new Date().toISOString();
     if (DEMO) {
