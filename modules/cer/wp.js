@@ -572,6 +572,7 @@ export async function downloadReport(c, ver) {
   if (!colBooks.length) wb.removeWorksheet(ws.id);
   else {
     heads(ws);
+    const pFmt = ws.getCell('F14').numFmt;   // the beginning balance with the peso sign
     const bA = colBooks.find((x) => !isCtcKey(x.key)), bC = colBooks.find((x) => isCtcKey(x.key));
     if (bA && ((bA.key === 'col-RCD' && !bA.part) || bA.key === 'col-ALL')) set(ws, 'D12', 'Collections');
     if (isLgu) ['G', 'H', 'I', 'J', 'K', 'L'].forEach((k) => { ws.getColumn(k).hidden = true; });
@@ -614,6 +615,19 @@ export async function downloadReport(c, ver) {
     set(ws, 'D51', sA.debit); set(ws, 'E51', sA.credit); set(ws, 'F51', sA.balance); set(ws, 'G51', sC.debit); set(ws, 'H51', sC.credit); set(ws, 'I51', sC.balance);
     set(ws, 'J51', r2(sA.debit + sC.debit)); set(ws, 'K51', r2(sA.credit + sC.credit)); set(ws, 'L51', r2(sA.balance + sC.balance));
     set(ws, 'D55', prep.name); set(ws, 'D56', prep.pos); set(ws, 'D57', prep.des); set(ws, 'J55', rev.name); set(ws, 'J56', rev.pos); set(ws, 'J57', rev.des);
+    }
+    // LGU (one Collections column; AF51 / CTC / TOTAL columns hidden): laid out like Annex D. ANNEX C at the top right, one
+    // header row (Particulars | Collections | Deposits | Balance), Prepared by on the left and Reviewed by on the right, one page.
+    if (isLgu) {
+      const cp = (to, from) => { ws.getCell(to).style = JSON.parse(JSON.stringify(ws.getCell(from).style || {})); };
+      cp('F1', 'L1'); set(ws, 'F1', 'ANNEX C'); set(ws, 'L1', null);
+      ws.unMergeCells('D12:F12');
+      [['D', 'Collections'], ['E', 'Deposits'], ['F', 'Balance']].forEach(([k, t]) => { cp(`${k}12`, `${k}13`); set(ws, `${k}13`, null); set(ws, `${k}12`, t); ws.getCell(`${k}12`).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; ws.mergeCells(`${k}12:${k}13`); });
+      [53, 55, 56, 57].forEach((r) => { cp(`B${r}`, `D${r}`); set(ws, `B${r}`, ws.getCell(`D${r}`).value); set(ws, `D${r}`, null);
+        cp(`E${r}`, `J${r}`); set(ws, `E${r}`, ws.getCell(`J${r}`).value); set(ws, `J${r}`, null); });
+      const beg = `Balance, ${fmtDate(A.from)}`;
+      for (let r = 14; r <= 50; r++) { const b = String(ws.getCell(`B${r}`).value || ''), cv = ws.getCell(`C${r}`).value; if (b === beg || (b.trim() === 'Balance,' && cv === fmtDate(A.from))) ws.getCell(`F${r}`).numFmt = pFmt; }
+      ws.pageSetup.fitToPage = true; ws.pageSetup.fitToWidth = 1; ws.pageSetup.fitToHeight = 1; ws.pageSetup.printArea = 'B1:F57';
     }
   }
   ws = wb.getWorksheet('Accountability-CA');
