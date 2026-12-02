@@ -747,7 +747,7 @@ function c1Sheet(wb, c) {
     b.rows.forEach((x) => put(x.label, x.by, x.d, x.c, x.b, x.kind === 'end')); });
   if (D.multi) put(`TOTAL, ALL FUNDS, ${fmtDate(A.to)}`, D.tot.by, D.tot.d, D.tot.c, D.tot.b, true);
   r += 2; const sg = (col, a, p) => { [[a, false], [p.name, true], [p.pos, false], [p.des, false]].forEach(([t, b], i) => { const cl = ws.getCell(r + (i ? i + 1 : 0), col); cl.value = clean(t || ''); cl.font = { ...F, bold: b }; }); };
-  sg(2, 'Prepared by:', prep); sg(Math.max(3, nc - 2), 'Reviewed by:', rev);
+  sg(1, 'Prepared by:', prep); sg(Math.max(3, nc - 2), 'Reviewed by:', rev);   // Prepared by under Particulars (column A)
 }
 // Inventory and Turnover of Accountability (Turnover): one sheet, as on the screen.
 function tovSheet(wb, c) {
