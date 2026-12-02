@@ -817,35 +817,40 @@ function wsigns(ws, r, prep, rev, colA, colB) {
 function wpRcdSheet(wb, c, paper, w, name) {
   const { A, agency, station, prep, rev, o } = c;
   const title = wpTitles(paper, w), blocks = wpBlocks(w), N = 11;
-  const ws = wb.addWorksheet(name);
-  ws.columns = [12, 40, 14, 20, 14, 14, 14, 14, 14, 14, 14].map((width) => ({ width }));
-  wpPage(ws, true, '7:8');
-  wcell(ws, 1, N, WP[paper], { b: true, al: 'right', wrap: false });
-  wtitle(ws, 2, N, title[0], { b: true, sz: 12 }); wtitle(ws, 3, N, title[1].toUpperCase(), { b: true });
-  wtitle(ws, 4, N, `${fmtDate(A.from)} to ${fmtDate(A.to)}`); wtitle(ws, 5, N, `${o.name} · ${o.designation || ''} · ${agency}, ${station}`);
-  const H = { b: true, box: true, al: 'center', fill: 'FFF0F0F0' };
-  [[1, 'Date'], [2, 'Particulars'], [3, 'Form'], [4, title[2]], [N, 'Reconciling amount']].forEach(([col, t]) => { wcell(ws, 7, col, t, H); wcell(ws, 8, col, null, { ...H, keep: true }); ws.mergeCells(7, col, 8, col); });
-  [[5, 'Per Audit'], [8, 'Per CashBook']].forEach(([col, t]) => { wcell(ws, 7, col, t, H); wcell(ws, 7, col + 1, null, { ...H, keep: true }); wcell(ws, 7, col + 2, null, { ...H, keep: true }); ws.mergeCells(7, col, 7, col + 2); });
-  [title[3], title[4], 'Balance', title[3], title[4], 'Balance'].forEach((t, k) => wcell(ws, 8, 5 + k, t, H));
-  let r = 9;
-  const line = (vals, o2 = {}) => { vals.forEach((v, k) => wcell(ws, r, k + 1, v, { box: true, ...(k === 0 || k === 2 || k === 3 ? { al: 'center' } : {}), ...o2 })); r++; };
-  const label = (date, text, nums, o2 = {}) => { line([date, text, null, null, ...nums], o2); ws.mergeCells(r - 1, 2, r - 1, 4); };
-  const band = (text, fill) => { wcell(ws, r, 1, text, { b: true, box: true, fill }); for (let k = 2; k <= N; k++) wcell(ws, r, k, null, { box: true, fill, keep: true }); ws.mergeCells(r, 1, r, N); r++; };
-  const beg = () => label(fmtDate(A.from), 'Beginning Balance', [null, null, w.beg, null, null, w.beg, 0], { b: true });
-  const bal = () => label(fmtDate(A.to), `Balance, ${fmtDate(A.to)}`, [w.tot.d, w.tot.c, w.end, w.tot.cd, w.tot.cc, w.endCb, w.tot.k], { b: true, fill: 'FFF3F4F6' });
-  beg();
+  // One sheet: headings, the column heads; the detail and the summary each on a sheet of its own with its own signatures.
+  const sheet = (nm) => {
+    const ws = wb.addWorksheet(nm);
+    ws.columns = [12, 40, 14, 20, 14, 14, 14, 14, 14, 14, 14].map((width) => ({ width }));
+    wpPage(ws, true, '7:8');
+    wcell(ws, 1, N, WP[paper], { b: true, al: 'right', wrap: false });
+    wtitle(ws, 2, N, title[0], { b: true, sz: 12 }); wtitle(ws, 3, N, title[1].toUpperCase(), { b: true });
+    wtitle(ws, 4, N, `${fmtDate(A.from)} to ${fmtDate(A.to)}`); wtitle(ws, 5, N, `${o.name} · ${o.designation || ''} · ${agency}, ${station}`);
+    const H = { b: true, box: true, al: 'center', fill: 'FFF0F0F0' };
+    [[1, 'Date'], [2, 'Particulars'], [3, 'Form'], [4, title[2]], [N, 'Reconciling amount']].forEach(([col, t]) => { wcell(ws, 7, col, t, H); wcell(ws, 8, col, null, { ...H, keep: true }); ws.mergeCells(7, col, 8, col); });
+    [[5, 'Per Audit'], [8, 'Per CashBook']].forEach(([col, t]) => { wcell(ws, 7, col, t, H); wcell(ws, 7, col + 1, null, { ...H, keep: true }); wcell(ws, 7, col + 2, null, { ...H, keep: true }); ws.mergeCells(7, col, 7, col + 2); });
+    [title[3], title[4], 'Balance', title[3], title[4], 'Balance'].forEach((t, k) => wcell(ws, 8, 5 + k, t, H));
+    const S = { ws, r: 9 };
+    S.line = (vals, o2 = {}) => { vals.forEach((v, k) => wcell(ws, S.r, k + 1, v, { box: true, ...(k === 0 || k === 2 || k === 3 ? { al: 'center' } : {}), ...o2 })); S.r++; };
+    S.label = (date, text, nums, o2 = {}) => { S.line([date, text, null, null, ...nums], o2); ws.mergeCells(S.r - 1, 2, S.r - 1, 4); };
+    S.band = (text, fill) => { wcell(ws, S.r, 1, text, { b: true, box: true, fill }); for (let k = 2; k <= N; k++) wcell(ws, S.r, k, null, { box: true, fill, keep: true }); ws.mergeCells(S.r, 1, S.r, N); S.r++; };
+    S.beg = () => S.label(fmtDate(A.from), 'Beginning Balance', [null, null, w.beg, null, null, w.beg, 0], { b: true });
+    S.bal = () => S.label(fmtDate(A.to), `Balance, ${fmtDate(A.to)}`, [w.tot.d, w.tot.c, w.end, w.tot.cd, w.tot.cc, w.endCb, w.tot.k], { b: true, fill: 'FFF3F4F6' });
+    S.sign = () => wsigns(ws, S.r + 2, prep, rev, 2, 8);
+    return S;
+  };
+  const D = sheet(name);
+  D.beg();
   blocks.forEach((g) => {
-    band(g.title, 'FFE8F0FB');
-    g.rows.forEach((l) => line([fmtDate(l.date), l.pp ?? l.part, l.form || '', l.orNo ?? l.no ?? '', l.d || 0, l.c || 0, l.ga, l.cd || 0, l.cc || 0, l.gb, l.k], l.edited ? { fill: 'FFFFF4E5' } : {}));
-    label('', `Total, ${g.rb.name}${g.note ? `
-${g.note}` : ''}`, [g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k], { b: true });
+    D.band(g.title, 'FFE8F0FB');
+    g.rows.forEach((l) => D.line([fmtDate(l.date), l.pp ?? l.part, l.form || '', l.orNo ?? l.no ?? '', l.d || 0, l.c || 0, l.ga, l.cd || 0, l.cc || 0, l.gb, l.k], l.edited ? { fill: 'FFFFF4E5' } : {}));
+    D.label('', `Total, ${g.rb.name}${g.note ? `\n${g.note}` : ''}`, [g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k], { b: true });
   });
-  bal();
-  r++; band('Summary', 'FFF3F4F6');
-  beg();
-  blocks.forEach((g) => label(g.rb.pending ? '' : fmtDate(g.rb.date), [g.rb.name, g.rb.fund].filter(Boolean).join(' · '), [g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k]));
-  bal();
-  wsigns(ws, r + 2, prep, rev, 2, 8);
+  D.bal(); D.sign();
+  const Sm = sheet(`${name} Summary`);
+  Sm.band('Summary', 'FFF3F4F6');
+  Sm.beg();
+  blocks.forEach((g) => Sm.label(g.rb.pending ? '' : fmtDate(g.rb.date), [g.rb.name, g.rb.fund].filter(Boolean).join(' · '), [g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k]));
+  Sm.bal(); Sm.sign();
 }
 function wpSheetNew(wb, c, view, ver, name) {
   const paper = wpBase(view);
