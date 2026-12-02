@@ -1900,8 +1900,12 @@ export function cutoffFindings(f, o, exam, from, to) {
   const out = [], add = (key, text) => out.push({ key, text });
   const cut = cutoffOf(f, exam.id), lines = cutoffLines(f, exam.id);
   // No forms on hand (all used, or transferred to another officer, e.g. at a turnover): no cut-off to enter, nothing to find.
-  if (!cut && !f.booklets.some((b) => b.officerId === o.id && held(b))) return out;
-  if (!cut) { add('nocut', 'No cut-off entered yet: the remaining accountable forms are entered in Cash Count (Cut-off).'); return out; }
+  // Turned over (the unused forms transferred to the incoming officer): no forms on hand at the count either. Unused numbers
+  // left below the transfer point are skipped / missing ORs, found by the other checks.
+  const turned = f.booklets.some((b) => (b.history || []).some((h) => !h.copied && ((h.action === 'transferredOut' && b.officerId === o.id) || (h.action === 'transferred' && h.fromId === o.id))));
+  const onHand = f.booklets.filter((b) => b.officerId === o.id && held(b));
+  if (!cut && (turned || !onHand.length)) return out;
+  if (!cut) { add('nocut', `No cut-off entered yet: the remaining accountable forms are entered in Cash Count (Cut-off). On hand per the register: ${onHand.slice(0, 5).map((b) => `${FORM_SHORT[b.form] || b.form} ${b.from}–${b.to}`).join(', ')}${onHand.length > 5 ? ` and ${onHand.length - 5} more` : ''}.`); return out; }
   const toR = (ns) => mergeRanges(ns.map((n) => [n, n]));
   f.booklets.filter((b) => b.officerId === o.id && b.status !== 'stock' && b.issuedDate && b.issuedDate <= to).forEach((b) => {
     const name = `${FORM_SHORT[b.form] || b.form} ${serialText(b)}`;
