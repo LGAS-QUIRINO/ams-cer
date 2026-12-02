@@ -17,7 +17,10 @@ import { bankReconSets } from './banks.js';
 const r2 = (n) => Math.round(n * 100) / 100;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const BILLS = [1000, 500, 200, 100, 50, 20];
-export const WP = { a1a: 'Annex A.1a', a1b: 'Annex A.1b', a2a: 'Annex A.2a' };
+export const WP = { a1a: 'Annex A.1a', a1b: 'Annex A.1b', a2a: 'Annex A.2a', a1ad: 'Working paper: collections and deposits by date', a1bd: 'Working paper: CTC, collections and remittances by date' };
+// The by-date papers (after the annexes) are the same lines, and the same Per CashBook edits, as Annex A.1a / A.1b per RCD.
+export const wpBase = (p) => ({ a1ad: 'a1a', a1bd: 'a1b' })[p] || p;
+export const wpPerRcd = (p) => p === 'a1a' || p === 'a1b';
 
 /* ---------- the lines of each working paper ---------- */
 // book: the column of the statement of accountability (col-SCD / col-RCD → A.1a, col-SCR / col-CTC (LGU) → A.1b, ca → A.2a).
@@ -34,7 +37,7 @@ const WP_FORM = { af51: 'AF 51', af51b: 'AF 51', af52: 'AF 52', af53: 'AF 53', a
 const WP_RANK = { cash: 0, cashbn: 0, af51: 1, af51b: 1, af52: 2, af53: 3, af54: 4, af56: 5, ctci: 6, ctcc: 6 };
 function remSeries(f, m) {
   const who = f.officers.find((x) => x.id === m.collectorId)?.name || 'Collector', no = m.fromCol ? m.colNo || '' : m.reportNo || '';
-  const one = (fk, from, to, bn, amount) => ({ part: [who, no, WP_FORM[fk] || ''].filter(Boolean).join(' · '), from: bn ? '' : String(from || ''), to: bn ? '' : String(to && String(to) !== String(from) ? to : ''), bn: bn ? `BN. ${bn}` : '', fr: WP_RANK[fk] ?? 7, sn: +bn || +from || 0, amount: r2(amount) });
+  const one = (fk, from, to, bn, amount) => ({ part: [who, no, WP_FORM[fk] || ''].filter(Boolean).join(' · '), pp: [who, no ? `${/^\s*(RCD|SCR|SCD)\b/i.test(no) ? '' : 'RCD No. '}${no}` : ''].filter(Boolean).join(' · '), form: WP_FORM[fk] || '', from: bn ? '' : String(from || ''), to: bn ? '' : String(to && String(to) !== String(from) ? to : ''), bn: bn ? `BN. ${bn}` : '', fr: WP_RANK[fk] ?? 7, sn: +bn || +from || 0, amount: r2(amount) });
   const fk = formOfSer(m);
   if (fk === 'cashbn') return [one(fk, '', '', m.bn || '—', +m.amount || 0)];
   if (m.fromCol && m.serList && m.serList.length > 1) {
@@ -47,6 +50,7 @@ function remSeries(f, m) {
   return [one(fk, m.from, m.to, '', +m.amount || 0)];
 }
 export function wpLines(c, paper, ver) {
+  paper = wpBase(paper);
   const { f, A, exam, advs, liqs } = c;
   const o = exam.o, lgu = A.lgu, inScope = A.inScope, orOk = A.orOk;
   const book = wpBook(A, paper); if (!book) return null;
@@ -68,10 +72,13 @@ export function wpLines(c, paper, ver) {
     const face = (x) => r2((x.items || []).reduce((n, i) => n + (+i.amt || 0), 0));
     const early = new Map(depsBeforeOrs(f, o, A.fig).map((x) => [x.d, x]));
     const pre = (d) => !!(from && d && d < from);
+    // Per RCD (Annex A.1a / A.1b): each line knows its report (rb); the by-date paper ignores it.
+    const formName = (x) => { if (x.bnLine || x.form === 'cash' || x.form === 'cashbn') { const b = c.f.booklets.find((y) => y.id === x.bookletId); const v = b ? faceOf(b) : 0; return `Cash ticket${v ? ` ₱${money(v).replace(/\.00$/, '')}` : ''}`; } return WP_FORM[x.form] || FORM_SHORT[x.form] || x.form || ''; };
     Object.values(A.fig.chains).filter((ch) => ch.kind === kind).forEach((ch) => [...ch.figs, ch.pend].forEach((g) => {
+      const rb = { id: g.id, pending: !!g.pending, kind: ch.kind, name: g.pending ? `Not yet in an ${ch.kind}` : repName(g.rec, ch.kind), date: g.pending ? '' : (g.rec?.date || ''), fund: g.rec?.fund ?? ch.fund ?? '' };
       (g.ors || []).filter((x) => partOk(part, x.form) && x.date && x.date <= to && orOk(x)).forEach((x) => {
         const cx = x.status === 'cancelled';
-        lines.push({ key: `or|${x.id}`, date: x.date, part: cx ? 'Cancelled' : ((x.items || []).map((i) => partOf(x.form, i.p)).filter(Boolean).join('; ') || partOf(x.form, '')), no: x.bnLine ? bnLineText(c.f, x) : x.range ? `${x.serial}–${x.serialTo}` : String(x.serial), ...(x.bnLine ? { bn: c.f.booklets.find((b) => b.id === x.bookletId)?.bn || '—' } : { from: String(x.serial), to: x.range ? String(x.serialTo) : '' }), d: cx ? 0 : face(x), c: 0, ord: 0, sn: +x.serial || 0 });
+        lines.push({ key: `or|${x.id}`, date: x.date, part: cx ? 'Cancelled' : ((x.items || []).map((i) => partOf(x.form, i.p)).filter(Boolean).join('; ') || partOf(x.form, '')), no: x.bnLine ? bnLineText(c.f, x) : x.range ? `${x.serial}–${x.serialTo}` : String(x.serial), ...(x.bnLine ? { bn: c.f.booklets.find((b) => b.id === x.bookletId)?.bn || '—' } : { from: String(x.serial), to: x.range ? String(x.serialTo) : '' }), d: cx ? 0 : face(x), c: 0, ord: 0, sn: +x.serial || 0, rb, form: formName(x), orNo: x.bnLine ? bnLineText(c.f, x) : x.range ? `${x.serial}–${x.serialTo}` : String(x.serial) });
       });
       const s = part ? ctcAlloc(ch, bs) : null, share = (d) => (part ? depPart(part, d, s) : +d.amount || 0);
       const where = g.pending ? 'not yet in a report' : `in ${repName(g.rec, ch.kind)}`;
@@ -81,13 +88,16 @@ export function wpLines(c, paper, ver) {
         const rs = (g.rec?.remittances || []).filter((m) => m.date && m.date <= to && !m.beg && !m.bkLO);   // credited to bank: not in the SAAF
         // The Liquidating Officer's working paper: one line per series remitted, Particulars "Collector · RCD No. · Form",
         // OR From / OR To (Cash Ticket (Booklet No.): its Booklet No. across both); within a date grouped by form.
-        rs.filter((m) => !pre(m.date)).forEach((m, i) => remSeries(c.f, m).forEach((x, j) => lines.push({ key: `rem|${g.id}|${i}|${m.date}|${m.amount}${j ? '|' + j : ''}`, date: m.date, part: x.part, no: '', from: x.from, to: x.to, bn: x.bn, fr: x.fr, sn: x.sn, rem: true, d: x.amount, c: 0, ord: 0 })));
-        rs.filter((m) => pre(m.date)).forEach((m, i) => remSeries(c.f, m).forEach((x, j) => lines.push({ key: `remx|${g.id}|${i}|${m.date}|${m.amount}${j ? '|' + j : ''}`, date: m.date, sd: from, part: `${x.part} · received before the last cash exam; ${where}`, no: '', from: x.from, to: x.to, bn: x.bn, fr: x.fr, sn: x.sn, rem: true, d: x.amount, c: 0, ord: -1 })));
+        rs.filter((m) => !pre(m.date)).forEach((m, i) => remSeries(c.f, m).forEach((x, j) => lines.push({ key: `rem|${g.id}|${i}|${m.date}|${m.amount}${j ? '|' + j : ''}`, date: m.date, part: x.part, no: '', from: x.from, to: x.to, bn: x.bn, fr: x.fr, sn: x.sn, rem: true, d: x.amount, c: 0, ord: 0, rb, pp: x.pp, form: x.form, orNo: x.bn || (x.to ? `${x.from}–${x.to}` : x.from) })));
+        rs.filter((m) => pre(m.date)).forEach((m, i) => remSeries(c.f, m).forEach((x, j) => lines.push({ key: `remx|${g.id}|${i}|${m.date}|${m.amount}${j ? '|' + j : ''}`, date: m.date, sd: from, part: `${x.part} · received before the last cash exam; ${where}`, no: '', from: x.from, to: x.to, bn: x.bn, fr: x.fr, sn: x.sn, rem: true, d: x.amount, c: 0, ord: -1, rb, pp: `${x.pp} · received before the last cash exam`, form: x.form, orNo: x.bn || (x.to ? `${x.from}–${x.to}` : x.from) })));
       }
       const ds = (g.rec?.deposits || []).filter((d) => d.date && d.date <= to && !d.bankLO && (!part || share(d)));
       const depText = (d) => (kind === 'SCR' ? `Remittance to MTO${depRefText(d, true) ? ', ' + depRefText(d, true) : ''}` : d.toLO ? `Remittance to the Liquidating Officer${d.ref ? ', ' + d.ref : ''}` : `Deposit${depRefText(d) ? ', ' + depRefText(d) : ''}${part && share(d) !== r2(+d.amount || 0) ? ` (${part === 'ctc' ? 'CTC' : 'AF 51'} part of ₱${money(d.amount)})` : ''}`);
-      ds.filter((d) => !pre(d.date)).forEach((d, i) => lines.push({ key: `dep|${g.id}|${i}|${d.date}|${d.amount}`, date: d.date, part: depText(d) + earlyNote(d), no: '', d: 0, c: share(d), ord: 1 }));
-      ds.filter((d) => pre(d.date)).forEach((d, i) => lines.push({ key: `depx|${g.id}|${i}|${d.date}|${d.amount}`, date: d.date, sd: from, part: depText(d) + preNote(d) + earlyNote(d), no: '', d: 0, c: share(d), ord: -1 }));
+      // Per RCD: Particulars "Deposit · bank", the deposit slip No. in the OR No. column.
+      const depPP = (d) => (kind === 'SCR' ? 'Remittance to MTO' : d.toLO ? 'Remittance to the Liquidating Officer' : 'Deposit') + (d.ref ? ` · ${d.ref}` : '') + (part && share(d) !== r2(+d.amount || 0) ? ` (${part === 'ctc' ? 'CTC' : 'AF 51'} part of ₱${money(d.amount)})` : '');
+      const depNo = (d) => (d.no ? `${kind === 'SCR' ? 'OR' : 'DS'} ${d.no}` : '');
+      ds.filter((d) => !pre(d.date)).forEach((d, i) => lines.push({ key: `dep|${g.id}|${i}|${d.date}|${d.amount}`, date: d.date, part: depText(d) + earlyNote(d), no: '', d: 0, c: share(d), ord: 1, rb, pp: depPP(d) + earlyNote(d), form: '', orNo: depNo(d) }));
+      ds.filter((d) => pre(d.date)).forEach((d, i) => lines.push({ key: `depx|${g.id}|${i}|${d.date}|${d.amount}`, date: d.date, sd: from, part: depText(d) + preNote(d) + earlyNote(d), no: '', d: 0, c: share(d), ord: -1, rb, pp: depPP(d) + (pre(d.date) ? ` · ${kind === 'SCR' || d.toLO ? 'remitted' : 'deposited'} before the last cash exam` : '') + earlyNote(d), form: '', orNo: depNo(d) }));
     }));
   }
   lines.sort((x, y) => String(x.sd || x.date).localeCompare(String(y.sd || y.date)) || x.ord - y.ord || String(x.date).localeCompare(String(y.date)) || (x.fr ?? 9) - (y.fr ?? 9) || (x.sn || 0) - (y.sn || 0));
@@ -141,10 +151,58 @@ export function rsaOf(c, which, ver) {
     cb: w.endCb, cbDr: dr, cbCr: -cr, adjCb: r2(w.endCb + dr - cr) };
 }
 
+// Annex A.1a / A.1b per RCD: the lines of the by-date paper (same keys, same Per CashBook edits) in one block per report, in
+// date order, "Not yet in a report" last. Each block's balance starts at zero (its own result); a block below zero that also
+// deposits what was undeposited before is noted. The running balance carries only through the summary.
+export function wpBlocks(w) {
+  const by = new Map();
+  w.lines.forEach((l) => { const rb = l.rb || { id: '_', pending: true, name: 'Other', date: '', fund: '', kind: '' }; const g = by.get(rb.id) || { rb, lines: [] }; g.lines.push(l); by.set(rb.id, g); });
+  const blocks = [...by.values()].sort((a, b) => (a.rb.pending ? 1 : 0) - (b.rb.pending ? 1 : 0) || String(a.rb.date).localeCompare(String(b.rb.date))
+    || String(a.rb.name).localeCompare(String(b.rb.name), undefined, { numeric: true }) || String(a.rb.fund).localeCompare(String(b.rb.fund)));
+  let run = w.beg;
+  blocks.forEach((g) => { let a = 0, b = 0;
+    g.rows = g.lines.map((l) => { a = r2(a + l.d - l.c); b = r2(b + l.cd - l.cc); return { ...l, ga: a, gb: b }; });
+    const t = (k) => r2(g.lines.reduce((n, l) => n + l[k], 0));
+    g.tot = { d: t('d'), c: t('c'), cd: t('cd'), cc: t('cc'), k: t('k') }; g.end = a; g.endCb = b;
+    g.title = [g.rb.name, g.rb.pending ? '' : fmtDate(g.rb.date), g.rb.fund].filter(Boolean).join(' · ');
+    g.note = a < -0.004 && run > 0.004 ? `Includes ₱${money(Math.min(-a, run))} ${g.rb.kind === 'SCR' ? 'unremitted' : 'undeposited'} from before` : '';
+    run = r2(run + a);
+  });
+  return blocks;
+}
+const wpTitles = (paper, w) => (paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
+  : paper === 'a1b' ? (w?.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
+    : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits']);
+function wpRcdHtml(c, paper, w, edit) {
+  const { A, agency, station, prep, rev, sign } = c;
+  const title = wpTitles(paper, w), blocks = wpBlocks(w);
+  const cell = (l, f2, v) => (edit ? `<button type="button" class="wp-cb${l.edited ? ' wp-ed' : ''}" data-cb="${esc(l.key)}" data-f="${f2}" title="Click to type what the cashbook shows">${amt(v)}</button>` : amt(v));
+  const nums = (d, c2, a, cd, cc, b, k) => `<td class="r">${amt(d)}</td><td class="r">${amt(c2)}</td><td class="r">${amt(a)}</td><td class="r">${amt(cd)}</td><td class="r">${amt(cc)}</td><td class="r">${amt(b)}</td><td class="r">${amt(k)}</td>`;
+  const begRow = `<tr class="b"><td>${esc(fmtDate(A.from))}</td><td colspan="3">Beginning Balance</td>${nums(null, null, w.beg, null, null, w.beg, 0)}</tr>`;
+  const balRow = `<tr class="tot"><td>${esc(fmtDate(A.to))}</td><td colspan="3">Balance, ${esc(fmtDate(A.to))}</td>${nums(w.tot.d, w.tot.c, w.end, w.tot.cd, w.tot.cc, w.endCb, w.tot.k)}</tr>`;
+  return `<div class="rp-page rp-wide wp-page"><div class="rp-top"><span></span><span class="r"><b>${WP[paper]}</b></span></div>
+    <h2 class="rp-title">${title[0]}</h2><p class="c"><b>${title[1]}</b><br>${esc(fmtDate(A.from))} to ${esc(fmtDate(A.to))}</p>
+    <p class="c">${esc(c.o.name)} · ${esc(c.o.designation || '')} · ${esc(agency)}, ${esc(station)}</p>
+    <table class="rp-t wp-t wp-rcd"><thead><tr><th rowspan="2">Date</th><th rowspan="2">Particulars</th><th rowspan="2">Form</th><th rowspan="2">${title[2]}</th><th colspan="3">Per Audit</th><th colspan="3">Per CashBook</th><th rowspan="2" class="r">Reconciling amount</th></tr>
+      <tr><th class="r">${title[3]}</th><th class="r">${title[4]}</th><th class="r">Balance</th><th class="r">${title[3]}</th><th class="r">${title[4]}</th><th class="r">Balance</th></tr></thead>
+      <tbody>${begRow}
+      ${blocks.map((g) => `<tr class="rp-form wp-blk"><td colspan="11"><b>${esc(g.title)}</b></td></tr>
+        ${g.rows.map((l) => `<tr${l.edited ? ' class="wp-diff"' : ''}><td>${esc(fmtDate(l.date))}</td><td>${esc(l.pp ?? l.part)}</td><td>${esc(l.form || '')}</td><td class="mono">${esc(l.orNo ?? l.no ?? '')}</td><td class="r">${amt(l.d)}</td><td class="r">${amt(l.c)}</td><td class="r">${amt(l.ga)}</td>
+          <td class="r">${cell(l, 'd', l.cd)}</td><td class="r">${cell(l, 'c', l.cc)}</td><td class="r">${amt(l.gb)}</td><td class="r">${amt(l.k)}</td></tr>`).join('')}
+        <tr class="rp-sub"><td></td><td colspan="3"><b>Total, ${esc(g.rb.name)}</b>${g.note ? `<br><small class="muted">${esc(g.note)}</small>` : ''}</td>${nums(g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k)}</tr>`).join('')}
+      ${balRow}
+      <tr class="rp-form"><td colspan="11"><b>Summary</b></td></tr>
+      ${begRow}
+      ${blocks.map((g) => `<tr><td>${esc(g.rb.pending ? '' : fmtDate(g.rb.date))}</td><td colspan="3">${esc([g.rb.name, g.rb.fund].filter(Boolean).join(' · '))}</td>${nums(g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k)}</tr>`).join('')}
+      ${balRow}</tbody></table>
+    <div class="rp-signs">${sign('Prepared by', prep)}${sign('Reviewed by', rev)}</div></div>`;
+}
+
 /* ---------- on screen ---------- */
 const amt = (n) => (n === null || n === undefined ? '' : Math.abs(n) < 0.005 ? '-' : n < 0 ? `(${money(-n)})` : money(n));
-export function wpHtml(c, paper, ver, edit) {
-  const w = wpLines(c, paper, ver);
+export function wpHtml(c, view, ver, edit) {
+  const paper = wpBase(view), w = wpLines(c, paper, ver);
+  if (w && wpPerRcd(view) && !w.groups) return wpRcdHtml(c, paper, w, edit);
   const { A, agency, station, prep, rev, sign } = c;
   const title = paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
     : paper === 'a1b' ? (w?.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
@@ -154,7 +212,7 @@ export function wpHtml(c, paper, ver, edit) {
   const lo = !!w.lo, E = lo ? '<td></td><td></td>' : '<td></td>';
   const noTd = (l) => (!lo ? `<td class="mono">${esc(l.no)}</td>` : l.bn ? `<td class="mono c" colspan="2">${esc(l.bn)}</td>` : `<td class="mono">${esc(l.from ?? l.no ?? '')}</td><td class="mono">${esc(l.to || '')}</td>`);
   const cell = (l, f2, v) => (edit ? `<button type="button" class="wp-cb${l.edited ? ' wp-ed' : ''}" data-cb="${esc(l.key)}" data-f="${f2}" title="Click to type what the cashbook shows">${amt(v)}</button>` : amt(v));
-  return `<div class="rp-page rp-wide wp-page"><div class="rp-top"><span></span><span class="r"><b>${WP[paper]}</b></span></div>
+  return `<div class="rp-page rp-wide wp-page"><div class="rp-top"><span></span><span class="r"><b>${WP[view]}</b></span></div>
     <h2 class="rp-title">${title[0]}</h2><p class="c"><b>${title[1]}</b><br>${esc(fmtDate(A.from))} to ${esc(fmtDate(A.to))}</p>
     <p class="c">${esc(c.o.name)} · ${esc(c.o.designation || '')} · ${esc(agency)}, ${esc(station)}</p>
     <table class="rp-t wp-t"><thead><tr><th rowspan="2">Date</th><th rowspan="2">Particulars</th>${lo ? `<th colspan="2">${title[2]}</th>` : `<th rowspan="2">${title[2]}</th>`}<th colspan="3">Per Audit</th><th colspan="3">Per CashBook</th><th rowspan="2" class="r">Reconciling amount</th></tr>
@@ -195,6 +253,7 @@ export function rsaHtml(c, ver) {
 
 // Per CashBook: tick (same as Per Audit) and the click-to-edit cells. Saves into the officer's cer_verify record.
 export function wireWp(c, paper, ver, refs) {
+  paper = wpBase(paper);
   const w = wpLines(c, paper, ver); if (!w) return;
   const save = async (wpPaper) => {
     const cur = ver ? (() => { const { id, ...x } = ver; return x; })() : { examId: c.exam.id, recon: {}, decisions: {} };
@@ -754,8 +813,44 @@ function wsigns(ws, r, prep, rev, colA, colB) {
   wcell(ws, r, colA, 'Prepared by:'); wcell(ws, r, colB, 'Reviewed by:');
   [[prep, colA], [rev, colB]].forEach(([p, col]) => { wcell(ws, r + 3, col, p.name || '', { b: true, wrap: false }); wcell(ws, r + 4, col, p.pos || '', { wrap: false }); wcell(ws, r + 5, col, p.des || '', { wrap: false }); });
 }
-function wpSheetNew(wb, c, paper, ver, name) {
+// Annex A.1a / A.1b per RCD in Excel: Date | Particulars | Form | OR No. | Per Audit | Per CashBook | Reconciling amount.
+function wpRcdSheet(wb, c, paper, w, name) {
+  const { A, agency, station, prep, rev, o } = c;
+  const title = wpTitles(paper, w), blocks = wpBlocks(w), N = 11;
+  const ws = wb.addWorksheet(name);
+  ws.columns = [12, 40, 14, 20, 14, 14, 14, 14, 14, 14, 14].map((width) => ({ width }));
+  wpPage(ws, true, '7:8');
+  wcell(ws, 1, N, WP[paper], { b: true, al: 'right', wrap: false });
+  wtitle(ws, 2, N, title[0], { b: true, sz: 12 }); wtitle(ws, 3, N, title[1].toUpperCase(), { b: true });
+  wtitle(ws, 4, N, `${fmtDate(A.from)} to ${fmtDate(A.to)}`); wtitle(ws, 5, N, `${o.name} · ${o.designation || ''} · ${agency}, ${station}`);
+  const H = { b: true, box: true, al: 'center', fill: 'FFF0F0F0' };
+  [[1, 'Date'], [2, 'Particulars'], [3, 'Form'], [4, title[2]], [N, 'Reconciling amount']].forEach(([col, t]) => { wcell(ws, 7, col, t, H); wcell(ws, 8, col, null, { ...H, keep: true }); ws.mergeCells(7, col, 8, col); });
+  [[5, 'Per Audit'], [8, 'Per CashBook']].forEach(([col, t]) => { wcell(ws, 7, col, t, H); wcell(ws, 7, col + 1, null, { ...H, keep: true }); wcell(ws, 7, col + 2, null, { ...H, keep: true }); ws.mergeCells(7, col, 7, col + 2); });
+  [title[3], title[4], 'Balance', title[3], title[4], 'Balance'].forEach((t, k) => wcell(ws, 8, 5 + k, t, H));
+  let r = 9;
+  const line = (vals, o2 = {}) => { vals.forEach((v, k) => wcell(ws, r, k + 1, v, { box: true, ...(k === 0 || k === 2 || k === 3 ? { al: 'center' } : {}), ...o2 })); r++; };
+  const label = (date, text, nums, o2 = {}) => { line([date, text, null, null, ...nums], o2); ws.mergeCells(r - 1, 2, r - 1, 4); };
+  const band = (text, fill) => { wcell(ws, r, 1, text, { b: true, box: true, fill }); for (let k = 2; k <= N; k++) wcell(ws, r, k, null, { box: true, fill, keep: true }); ws.mergeCells(r, 1, r, N); r++; };
+  const beg = () => label(fmtDate(A.from), 'Beginning Balance', [null, null, w.beg, null, null, w.beg, 0], { b: true });
+  const bal = () => label(fmtDate(A.to), `Balance, ${fmtDate(A.to)}`, [w.tot.d, w.tot.c, w.end, w.tot.cd, w.tot.cc, w.endCb, w.tot.k], { b: true, fill: 'FFF3F4F6' });
+  beg();
+  blocks.forEach((g) => {
+    band(g.title, 'FFE8F0FB');
+    g.rows.forEach((l) => line([fmtDate(l.date), l.pp ?? l.part, l.form || '', l.orNo ?? l.no ?? '', l.d || 0, l.c || 0, l.ga, l.cd || 0, l.cc || 0, l.gb, l.k], l.edited ? { fill: 'FFFFF4E5' } : {}));
+    label('', `Total, ${g.rb.name}${g.note ? `
+${g.note}` : ''}`, [g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k], { b: true });
+  });
+  bal();
+  r++; band('Summary', 'FFF3F4F6');
+  beg();
+  blocks.forEach((g) => label(g.rb.pending ? '' : fmtDate(g.rb.date), [g.rb.name, g.rb.fund].filter(Boolean).join(' · '), [g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k]));
+  bal();
+  wsigns(ws, r + 2, prep, rev, 2, 8);
+}
+function wpSheetNew(wb, c, view, ver, name) {
+  const paper = wpBase(view);
   const w = wpLines(c, paper, ver); if (!w) return;
+  if (wpPerRcd(view) && !w.groups) return wpRcdSheet(wb, c, paper, w, name);
   const { A, agency, station, prep, rev, o } = c;
   const title = paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'CASH ADVANCES', 'Check No.', 'Cash Advances', 'Liquidations']
     : paper === 'a1b' ? (w.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
@@ -765,7 +860,7 @@ function wpSheetNew(wb, c, paper, ver, name) {
   const lo = !!w.lo, X = lo ? 1 : 0, N = 10 + X;
   ws.columns = (lo ? [12, 44, 12, 12, 14, 14, 14, 14, 14, 14, 14] : [12, 44, 13, 14, 14, 14, 14, 14, 14, 14]).map((width) => ({ width }));
   wpPage(ws, true, '7:8');
-  wcell(ws, 1, N, WP[paper], { b: true, al: 'right', wrap: false });
+  wcell(ws, 1, N, WP[view], { b: true, al: 'right', wrap: false });
   wtitle(ws, 2, N, title[0], { b: true, sz: 12 }); wtitle(ws, 3, N, title[1], { b: true });
   wtitle(ws, 4, N, `${fmtDate(A.from)} to ${fmtDate(A.to)}`); wtitle(ws, 5, N, `${o.name} · ${o.designation || ''} · ${agency}, ${station}`);
   const H = { b: true, box: true, al: 'center', fill: 'FFF0F0F0' };
@@ -816,7 +911,7 @@ export async function downloadWp(c, ver, bank) {
   const wb = new ExcelJS.Workbook();
   const { A } = c;
   const scope = `${fmtDate(A.from)} to ${fmtDate(A.to)}`;
-  [['a1a', 'WP-AF51'], ['a1b', 'WP-CTC'], ['a2a', 'WP-CA']].forEach(([paper, name]) => wpSheetNew(wb, c, paper, ver, name));
+  [['a1a', 'WP-AF51'], ['a1b', 'WP-CTC'], ['a2a', 'WP-CA'], ['a1ad', 'WP-AF51 by date'], ['a1bd', 'WP-CTC by date']].forEach(([paper, name]) => wpSheetNew(wb, c, paper, ver, name));
   bankSheetNew(wb, bank);
   cnpSheet(wb, c);
   fnpSheet(wb, c);
