@@ -1899,6 +1899,8 @@ export function saafRows(f, officerId, exam, from, to, advs = []) {
 export function cutoffFindings(f, o, exam, from, to) {
   const out = [], add = (key, text) => out.push({ key, text });
   const cut = cutoffOf(f, exam.id), lines = cutoffLines(f, exam.id);
+  // No forms on hand (all used, or transferred to another officer, e.g. at a turnover): no cut-off to enter, nothing to find.
+  if (!cut && !f.booklets.some((b) => b.officerId === o.id && held(b))) return out;
   if (!cut) { add('nocut', 'No cut-off entered yet: the remaining accountable forms are entered in Cash Count (Cut-off).'); return out; }
   const toR = (ns) => mergeRanges(ns.map((n) => [n, n]));
   f.booklets.filter((b) => b.officerId === o.id && b.status !== 'stock' && b.issuedDate && b.issuedDate <= to).forEach((b) => {
