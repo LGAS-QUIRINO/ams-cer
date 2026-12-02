@@ -477,7 +477,9 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
       fig.serOf.set(d, info);
       if (!info.ok && (tot > 0.004 || miss.length) && !(rec.madeFrom && !list.length)) fig.issues.push(`Series ${a}–${z}: ₱${money(d.amount)} ${d.toLO ? 'remitted' : 'deposited'} on ${fmtDate(d.date)}; ORs encoded in it ₱${money(tot)}${beg ? ` (₱${money(beg)} of them dated before the last cash exam)` : ''}${miss.length ? `; not encoded: ${rangesText(info.miss)}` : ''}.`);
     });
-    if (fig.end < -0.004 && !(rec?.madeFrom && !list.length)) fig.issues.push(`Deposits are more than the undeposited balance and the collections.${(rec?.deposits || []).some((d) => !d.from && !d.fromLO) ? " A deposit may have been made before its ORs were issued: type the deposit's OR series so it goes with its ORs." : ''}`);
+    // Flagged only on the report whose own deposits made the balance go (further) below zero; a minus carried from an
+    // earlier report (already flagged there) is not flagged again on the correct reports after it.
+    if (fig.end < Math.min(r2(beg + fig.begAdd), 0) - 0.004 && !(rec?.madeFrom && !list.length)) fig.issues.push(`Deposits are more than the undeposited balance and the collections.${(rec?.deposits || []).some((d) => !d.from && !d.fromLO) ? " A deposit may have been made before its ORs were issued: type the deposit's OR series so it goes with its ORs." : ''}`);
     out[id] = fig;
     return fig;
   };
