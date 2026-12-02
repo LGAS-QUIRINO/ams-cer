@@ -764,13 +764,18 @@ function tovSheet(wb, c) {
   row(['Outgoing Accountable Officer', `${D.out.name}${D.out.designation ? ' · ' + D.out.designation : ''}`]);
   row(['Incoming Accountable Officer', D.inc ? `${D.inc.name}${D.inc.designation ? ' · ' + D.inc.designation : ''}` : '']);
   row(['Date of Turnover', fmtDate(D.date)]); if (D.early) row(['', `Turnover made on ${fmtDate(D.date)}, before the cash examination of ${fmtDate(D.countDate)}.`]); row(['Reason', D.reasonText || '']); if (D.rec?.orderNo) row(['Office Order No.', D.rec.orderNo]); r++;
+  // Cash: Accountability | Per Books | Cash Counted (C:D) | Remarks (E:F), as in the signed form.
+  const cashRow = (vals, opt = {}) => { row([vals[0], vals[1], vals[2], '', vals[3], ''], opt);
+    ws.mergeCells(r - 1, 3, r - 1, 4); ws.mergeCells(r - 1, 5, r - 1, 6);
+    if (opt.head) [3, 5].forEach((k) => { ws.getCell(r - 1, k).alignment = { horizontal: 'center' }; });
+    else ws.getCell(r - 1, 5).alignment = { horizontal: 'center', wrapText: true }; };
   line('I. CASH TURNED OVER', true, false);
-  row(['Accountability', 'Per Books', 'Cash Counted', 'Remarks'], { bold: true, box: true });
-  D.cash.books.forEach((b) => row([b.label, b.books, b.inv ?? '', b.ca ? 'Not transferable; to be liquidated or refunded' : 'Turned over'], { box: true }));
-  row(['Total Cash Turned Over', '', D.cash.turned, ''], { bold: true, box: true }); r++;
+  cashRow(['Accountability', 'Per Books', 'Cash Counted', 'Remarks'], { bold: true, box: true, head: true });
+  D.cash.books.forEach((b) => cashRow([b.label, b.books, b.inv ?? '', b.ca ? 'Not transferable; to be liquidated or refunded' : 'Turned over'], { box: true }));
+  cashRow(['Total Cash Turned Over', '', D.cash.turned, ''], { bold: true, box: true }); r++;
   line('II. ACCOUNTABLE FORMS TURNED OVER', true, false);
   row(['Name of Form', 'Inclusive Serial Nos.', 'Qty.', 'Denomination', 'Amount', 'Status'], { bold: true, box: true });
-  if (D.forms.length) D.forms.forEach((x) => row([x.name, x.ser, x.qty, x.face || '', x.face ? x.amount : '', x.status === 'done' ? 'Transferred' : 'Not transferred'], { box: true, int: true }));
+  if (D.forms.length) D.forms.forEach((x) => { row([x.name, x.ser, x.qty, x.face || '', x.face ? x.amount : '', x.status === 'done' ? 'Transferred' : 'Not transferred'], { box: true, int: true }); ws.getCell(r - 1, 2).alignment = { horizontal: 'center' }; });
   else row(['None', '', '', '', '', ''], { box: true });
   r++;
   line('III. CHECKBOOKS TURNED OVER', true, false);
@@ -784,9 +789,12 @@ function tovSheet(wb, c) {
   else row(['None'], { box: true });
   r++;
   line('The undersigned outgoing accountable officer hereby turns over, and the incoming accountable officer acknowledges receipt of, the cash and the accountable forms itemized above.', false, false); r += 2;
-  row(['Turned over by:', '', 'Received by:', '', 'Witnessed by:']); r += 2;
-  row([D.out.name, '', D.inc ? D.inc.name : '', '', prep.name], { bold: true });
-  row(['Outgoing Accountable Officer', '', 'Incoming Accountable Officer', '', [prep.pos, prep.des].filter(Boolean).join(' · ')]);
+  // Signatures: outgoing under A, incoming under B:C, witness a blank line under E:F (signed on paper).
+  row(['Turned over by:', 'Received by:', '', '', 'Witnessed by:']); r += 2;
+  const sgn = (vals, bold) => { row(vals, { bold }); ws.mergeCells(r - 1, 2, r - 1, 3); [1, 2].forEach((k) => { ws.getCell(r - 1, k).alignment = { horizontal: 'center' }; }); };
+  sgn([D.out.name, D.inc ? D.inc.name : '', '', '', ''], true);
+  ws.mergeCells(r - 1, 5, r - 1, 6); ws.getCell(r - 1, 5).border = { bottom: thin }; ws.getCell(r - 1, 6).border = { bottom: thin };
+  sgn(['Outgoing Accountable Officer', 'Incoming Accountable Officer', '', '', ''], false);
 }
 
 /* ---------- Working papers (Excel): drawn like the screen ----------
