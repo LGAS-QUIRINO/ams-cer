@@ -25,10 +25,14 @@ export const wpPerRcd = (p) => p === 'a1a' || p === 'a1b';
 /* ---------- the lines of each working paper ---------- */
 // book: the column of the statement of accountability (col-SCD / col-RCD → A.1a, col-SCR / col-CTC (LGU) → A.1b, ca → A.2a).
 export const isCtcKey = (k) => k === 'col-SCR' || k === 'col-CTC';
+// LGU with both an AF 51 (RCD) and a CTC column: one working paper for all the collections (the RCD as it is, its forms
+// together, its deposits whole), no Annex A.1b; Annex E is that one book.
+export const lguOneBook = (A) => !!(A.lgu && A.lgu.data.kind !== 'barangay' && A.books.some((b) => b.key === 'col-RCD') && A.books.some((b) => b.key === 'col-CTC'));
 export function wpBook(A, paper) {
   if (paper === 'a2a') return A.books.find((b) => b.key === 'ca') || null;
-  if (paper === 'a1b') return A.books.find((b) => isCtcKey(b.key)) || null;
-  return A.books.find((b) => b.key === 'col-SCD' || b.key === 'col-RCD') || null;
+  if (paper === 'a1b') return lguOneBook(A) ? null : A.books.find((b) => isCtcKey(b.key)) || null;
+  const b = A.books.find((x) => x.key === 'col-SCD' || x.key === 'col-RCD') || null;
+  return b && lguOneBook(A) ? { ...b, part: '', both: ['col-RCD', 'col-CTC'] } : b;
 }
 // A remittance received by the Liquidating Officer, as working-paper lines: one per series (form, OR From – To, amount).
 // Typed: its own series. From the collector's report (ticked) with several series: each series with the collector's ORs in it,
@@ -102,7 +106,7 @@ export function wpLines(c, paper, ver) {
   }
   lines.sort((x, y) => String(x.sd || x.date).localeCompare(String(y.sd || y.date)) || x.ord - y.ord || String(x.date).localeCompare(String(y.date)) || (x.fr ?? 9) - (y.fr ?? 9) || (x.sn || 0) - (y.sn || 0));
   const edits = ver?.wp?.[paper] || {};
-  const beg = r2(A.moves[book.key].beg);
+  const beg = r2((book.both || [book.key]).reduce((n, k) => n + (+A.moves[k]?.beg || 0), 0));
   let ga = beg, gb = beg;
   lines.forEach((l) => {
     const e = edits[l.key];
@@ -141,12 +145,15 @@ export function rsaOf(c, which, ver) {
   const { A } = c;
   const paper = which === 'E' ? 'a1a' : which === 'F' ? 'a1b' : 'a2a';
   const w = wpLines(c, paper, ver); if (!w) return null;
-  const st = A.st.find((x) => x.key === w.book.key) || { balance: w.end };
-  const rc = ver?.recon?.[w.book.key] || {};
   const n = (v) => (v === null || v === undefined || v === '' ? null : +v);
+  const keys = w.book.both || [w.book.key];
+  const st = w.book.both ? { balance: r2(A.st.filter((x) => keys.includes(x.key)).reduce((s2, x) => s2 + (+x.balance || 0), 0)) } : A.st.find((x) => x.key === w.book.key) || { balance: w.end };
+  // One book (LGU): the cashbook and unrecorded items typed in Verification for the AF 51 and the CTC columns, added.
+  const rc = w.book.both ? Object.fromEntries(['cashbook', 'unrecBeg', 'unrecDebit', 'unrecCredit'].map((k2) => { const vs = keys.map((k) => n(ver?.recon?.[k]?.[k2])).filter((v) => v !== null); return [k2, vs.length ? r2(vs.reduce((a, b) => a + b, 0)) : null]; }))
+    : ver?.recon?.[w.book.key] || {};
   const books = n(rc.cashbook), uBeg = n(rc.unrecBeg) || 0, uDr = n(rc.unrecDebit) || 0, uCr = n(rc.unrecCredit) || 0;
   const dr = r2(w.lines.reduce((s, l) => s + (l.d - l.cd), 0)), cr = r2(w.lines.reduce((s, l) => s + (l.c - l.cc), 0));
-  return { which, paper, label: which === 'E' ? (w.book.kind === 'RCD' ? 'Official Receipts' : 'Official Receipt (AF 51)') : which === 'F' ? 'CTC' : 'Cash Advances', key: w.book.key,
+  return { which, paper, label: which === 'E' ? (w.book.both ? 'Collections' : w.book.kind === 'RCD' ? 'Official Receipts' : 'Official Receipt (AF 51)') : which === 'F' ? 'CTC' : 'Cash Advances', key: w.book.key,
     sa: st.balance, books, uBeg, uDr, uCr: -uCr, adjBooks: books === null ? null : r2(books + uBeg + uDr - uCr),
     cb: w.endCb, cbDr: dr, cbCr: -cr, adjCb: r2(w.endCb + dr - cr) };
 }
@@ -172,7 +179,7 @@ export function wpBlocks(w) {
 }
 const wpTitles = (paper, w) => (paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
   : paper === 'a1b' ? (w?.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
-    : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits']);
+    : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', w?.book?.both ? 'COLLECTIONS' : 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits']);
 function wpRcdHtml(c, paper, w, edit) {
   const { A, agency, station, prep, rev, sign } = c;
   const title = wpTitles(paper, w), blocks = wpBlocks(w);
@@ -206,7 +213,7 @@ export function wpHtml(c, view, ver, edit) {
   const { A, agency, station, prep, rev, sign } = c;
   const title = paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
     : paper === 'a1b' ? (w?.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
-      : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits'];
+      : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', w?.book?.both ? 'COLLECTIONS' : 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits'];
   if (!w) return `<div class="rp-page"><p class="c">${paper === 'a2a' ? 'No cash advance accountability for this officer.' : paper === 'a1b' ? 'No CTC collections for this officer.' : 'No collection accountability for this officer.'}</p></div>`;
   // The Liquidating Officer's working paper: OR No. as From and To (Cash Ticket (Booklet No.): "BN. 98" across both).
   const lo = !!w.lo, E = lo ? '<td></td><td></td>' : '<td></td>';
@@ -867,7 +874,7 @@ function wpSheetNew(wb, c, view, ver, name) {
   const { A, agency, station, prep, rev, o } = c;
   const title = paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'CASH ADVANCES', 'Check No.', 'Cash Advances', 'Liquidations']
     : paper === 'a1b' ? (w.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
-      : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits'];
+      : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', w?.book?.both ? 'COLLECTIONS' : 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits'];
   const ws = wb.addWorksheet(name);
   // The Liquidating Officer's working paper: OR No. as From and To (one more column).
   const lo = !!w.lo, X = lo ? 1 : 0, N = 10 + X;
@@ -924,7 +931,7 @@ export async function downloadWp(c, ver, bank) {
   const wb = new ExcelJS.Workbook();
   const { A } = c;
   const scope = `${fmtDate(A.from)} to ${fmtDate(A.to)}`;
-  [['a1a', 'WP-AF51'], ['a1b', 'WP-CTC'], ['a2a', 'WP-CA'], ['a1ad', 'WP-AF51 by date'], ['a1bd', 'WP-CTC by date']].forEach(([paper, name]) => wpSheetNew(wb, c, paper, ver, name));
+  (lguOneBook(c.A) ? [['a1a', 'WP-Collections'], ['a2a', 'WP-CA'], ['a1ad', 'WP-Collections by date']] : [['a1a', 'WP-AF51'], ['a1b', 'WP-CTC'], ['a2a', 'WP-CA'], ['a1ad', 'WP-AF51 by date'], ['a1bd', 'WP-CTC by date']]).forEach(([paper, name]) => wpSheetNew(wb, c, paper, ver, name));
   bankSheetNew(wb, bank);
   cnpSheet(wb, c);
   fnpSheet(wb, c);

@@ -16,7 +16,7 @@ import { mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agen
 import { loadForms, saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
 import { accountability, fundSplit, oneColl, soaForms, c1Name } from './verify.js';
 import { tovData, tovHtml, tovId } from './turnover.js';
-import { WP, wpLines, wpHtml, rsaHtml, wireWp, downloadReport, downloadWp } from './wp.js';
+import { WP, wpLines, wpHtml, rsaHtml, wireWp, downloadReport, downloadWp, lguOneBook } from './wp.js';
 
 const flat = (r) => ({ id: r.id, ...r.data });
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -67,6 +67,8 @@ export async function reportsView(ctx) {
   if (tovRec) REPS.push(['tov', 'Inventory and Turnover of Accountability']);
   // Annex C.1 · Detailed Statement of Accountability (per form): an LGU's officer with collections.
   if (exam && A0 && A0.lgu.data.kind !== 'barangay' && A0.st.some((x) => x.key !== 'ca')) { const i = REPS.findIndex(([k]) => k === 'soac'); if (i >= 0) REPS.splice(i + 1, 0, ['soac1', 'Annex C.1 · Detailed Statement of Accountability (per form)']); }
+  // LGU with AF 51 and CTC: one working paper for all the collections (Annex A.1a), no A.1b.
+  if (exam && A0 && lguOneBook(A0)) for (let i = REPS.length - 1; i >= 0; i--) if (REPS[i][0] === 'a1b' || REPS[i][0] === 'a1bd') REPS.splice(i, 1);
   const rep = REPS.some(([k]) => k === q.get('rep')) ? q.get('rep') : q.get('rep') === 'saaf' && hasMv ? 'saafm' : q.get('rep') === 'saafm' && !hasMv ? 'saaf' : '74a';
   const top = `<div class="panel cd-bar rp-bar">
       <div class="field"><label for="rp-audit">Cash Examination</label><select class="input" id="rp-audit">${audits.map((a) => `<option value="${esc(a.id)}" ${a.id === audit.id ? 'selected' : ''}>${esc(agencyName(refs, refs.lgu[a.lguId]))} · ${esc(fmtDate(a.countDate))}</option>`).join('')}</select></div>
