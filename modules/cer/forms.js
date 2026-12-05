@@ -378,7 +378,7 @@ function registerView(ctx, f, lguId) {
       <div class="af-toprow">
         <div class="field"><label for="af-lgu">Forms Register of</label><select class="input" id="af-lgu">${registers(refs).map((l) => `<option value="${esc(l.id)}" ${l.id === lguId ? 'selected' : ''}>${esc(agencyName(refs, l))}</option>`).join('')}</select></div>
         <div class="field"><label for="af-find">Find a Serial No.</label><div class="af-pair af-findbox"><input class="input mono" id="af-find" inputmode="numeric" placeholder="e.g. 7311510" autocomplete="off"><button class="btn" type="button" id="af-findgo">Find</button></div></div>
-        <div class="af-topbtns"><button class="btn sm" type="button" id="af-denom">Denominations</button><a class="btn sm" href="#/cer/forms/raaf?lgu=${esc(lguId)}">RAAF Reconciliation</a><a class="btn sm" href="#/cer/forms/officer?lgu=${esc(lguId)}">By Accountable Officer</a><button class="btn sm" type="button" id="af-xls">Export to Excel</button></div>
+        <div class="af-topbtns"><button class="btn sm" type="button" id="af-denom">Denominations</button>${enc && isAuditor(refs) ? '<button class="btn sm" type="button" id="af-moveform">Move AF 51 series</button>' : ''}<a class="btn sm" href="#/cer/forms/raaf?lgu=${esc(lguId)}">RAAF Reconciliation</a><a class="btn sm" href="#/cer/forms/officer?lgu=${esc(lguId)}">By Accountable Officer</a><button class="btn sm" type="button" id="af-xls">Export to Excel</button></div>
       </div>
       <div class="ca-figs af-figs"><span>In stock <b>${stock.length}</b><small>booklets · ${stock.reduce((n, b) => n + b.qty, 0)} pcs</small></span>
         <span>With AOs <b style="color:#1d4fb8">${withAo.length}</b><small>${withAo.reduce((n, b) => n + unusedOf(b), 0)} unused pcs</small></span>
@@ -519,6 +519,7 @@ function wireRegister(ctx, f, lguId, offs) {
   const { refs } = ctx;
   $('#af-lgu').onchange = (e) => go({ lgu: e.target.value, cust: '' });
   { const d = $('#af-denom'); if (d) d.onclick = () => denomModal(refs, f, lguId); }
+  { const d = $('#af-moveform'); if (d) d.onclick = () => moveFormModal(refs, f, lguId); }
   const findIn = $('#af-find');
   const doFind = () => findSerial(ctx, f, lguId, offs, findIn.value);
   $('#af-findgo').onclick = doFind;
@@ -873,6 +874,51 @@ async function setReceivedModal(refs, f, lguId) {
 }
 
 // Denominations of the forms with money value for the cycle shown and this register (filled once per cycle).
+// Move AF 51 series between AF 51 – LGU and AF 51 – Barangay: the MTO sets aside series for the barangays before issuing them.
+// LGU → Barangay: booklets in stock, and booklets already with a barangay officer (their encoded ORs and cut-off lines move too).
+// Barangay → LGU (set aside by mistake): booklets still in stock only. Each booklet's history keeps the move (date, note).
+async function moveFormModal(refs, f, lguId) {
+  const brgyOff = (id) => { const o = f.officers.find((x) => x.id === id); const l = o && refs.lgu[o.lguId]; return !!(l && l.data.kind === 'barangay'); };
+  const offName = (id) => { const o = f.officers.find((x) => x.id === id); return o ? `${o.name} · ${agencyName(refs, refs.lgu[o.lguId])}` : ''; };
+  const S = { dir: 'b', a: '', z: '' };
+  const src = () => (S.dir === 'b' ? 'af51' : 'af51b'), dst = () => (S.dir === 'b' ? 'af51b' : 'af51');
+  const list = () => { const a = parseInt(S.a, 10), z = parseInt(S.z || S.a, 10); if (!(a > 0) || !(z >= a)) return [];
+    return f.booklets.filter((b) => b.lguId === lguId && b.form === src() && +b.from >= a && +b.to <= z && (b.status === 'stock' || (S.dir === 'b' && b.officerId && brgyOff(b.officerId))))
+      .sort((x, y) => +x.from - +y.from); };
+  const rowsHtml = () => { const ls = list();
+    if (!S.a) return '<p class="af-note">Type the series to see the booklets.</p>';
+    if (!ls.length) return `<p class="af-note">No ${esc(FORM_SHORT[src()])} booklet ${S.dir === 'b' ? 'in stock or with a barangay officer' : 'in stock'} wholly within this series.</p>`;
+    return `<div class="af-tbl" style="max-height:300px;overflow:auto"><table class="af-reg"><thead><tr><th></th><th>Series</th><th class="r">Qty</th><th>Custody</th><th>Status</th></tr></thead><tbody>
+      ${ls.map((b) => `<tr><td><input type="checkbox" data-mvb="${esc(b.id)}" checked></td><td class="mono">${serialText(b)}</td><td class="r">${b.qty}</td><td>${b.status === 'stock' ? 'In stock' : esc(offName(b.officerId))}</td><td>${esc(statusOf(b).label)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="af-note">${ls.length} booklet${ls.length === 1 ? '' : 's'}. Untick any to leave as ${esc(FORM_SHORT[src()])}.</p>`; };
+  let plan = null;
+  let v = await modal({ title: 'Move AF 51 series', wide: true,
+    body: `<div class="cd-g2"><div class="field"><label for="mf-dir">Move</label><select class="input" id="mf-dir"><option value="b">AF 51 – LGU → AF 51 – Barangay</option><option value="l">AF 51 – Barangay → AF 51 – LGU (still in stock)</option></select></div>
+      <div class="field"><label for="mf-date">Date</label><input class="input" type="date" id="mf-date" value="${new Date().toISOString().slice(0, 10)}"></div>
+      <div class="field"><label for="mf-a">Series from</label><input class="input mono" id="mf-a" inputmode="numeric"></div><div class="field"><label for="mf-z">Series to</label><input class="input mono" id="mf-z" inputmode="numeric"></div></div>
+      <div class="field"><label for="mf-note">Note (optional)</label><input class="input" id="mf-note" placeholder="Set aside for the barangays"></div>
+      <div id="mf-list">${rowsHtml()}</div>`,
+    onOpen: (bg) => { const re = () => { S.dir = $('#mf-dir', bg).value; S.a = $('#mf-a', bg).value.trim(); S.z = $('#mf-z', bg).value.trim(); $('#mf-list', bg).innerHTML = rowsHtml(); };
+      ['#mf-dir', '#mf-a', '#mf-z'].forEach((q) => { $(q, bg).oninput = re; $(q, bg).onchange = re; }); },
+    buttons: [{ label: 'Cancel', value: null }, { label: 'Move', cls: 'primary', value: 'ok', check: (bg) => {
+      const ids = $$('[data-mvb]', bg).filter((x) => x.checked).map((x) => x.dataset.mvb), d = $('#mf-date', bg).value;
+      if (!ids.length) return bad('Tick at least one booklet.'); if (!d) return bad('Enter the date.');
+      plan = { ids, date: d, note: $('#mf-note', bg).value.trim() }; return true; } }] });
+  if (v !== 'ok' || !plan) return; v = plan;
+  const from = src(), to = dst();
+  const cuts = (await store.list('cer_cutoff')).filter((r) => !r.deleted);
+  let nOrs = 0;
+  for (const id of v.ids) { const b = f.booklets.find((x) => x.id === id); if (!b) continue;
+    await store.save('cer_booklets', b.id, { ...strip(b), form: to, history: [...(b.history || []), hist(refs, 'formMoved', v.date, { fromForm: from, toForm: to, note: v.note })] }, by(refs), { quiet: true });
+    if (b.status === 'stock') continue;
+    const ors = f.ors.filter((x) => x.bookletId === b.id || (!x.bookletId && x.form === from && x.officerId === b.officerId && +x.serial >= +b.from && +x.serial <= +b.to));
+    for (const x of ors) { const { id: oid, ...rest } = x; await store.save('cer_ors', oid, { ...rest, form: to }, by(refs), { quiet: true }); nOrs++; }
+    for (const c of cuts) { const ls = (c.data.lines || []); if (!ls.some((l) => l.bookletId === b.id)) continue;
+      await store.save('cer_cutoff', c.id, { ...c.data, lines: ls.map((l) => (l.bookletId === b.id ? { ...l, form: to } : l)) }, by(refs), { quiet: true }); }
+  }
+  emitChange('local');
+  toast(`${v.ids.length} booklet${v.ids.length === 1 ? '' : 's'} moved to ${FORM_SHORT[to]}${nOrs ? `, with ${nOrs} encoded OR${nOrs === 1 ? '' : 's'}` : ''}.`, 'ok');
+}
 async function denomModal(refs, f, lguId) {
   const cy = curCycleId(), cname = cycles().list.find((c) => c.id === cy)?.name || 'this cycle';
   const cur = (f.settings || {})[`denom|${cy}|${lguId}`] || {};
@@ -929,7 +975,7 @@ async function setPcsModal(refs, f, lguId) {
 const ACTION = { received: 'Received by the custodian', issued: 'Issued', transferred: 'Transferred', returned: 'Returned to the custodian', lost: 'Reported lost / destroyed',
   starting: 'Starting inventory', logbook: 'Encoded from the barangay logbook', matched: 'Receipt by the custodian matched',
   imported: 'Imported from Excel · issued', exhausted: 'Exhausted (per logbook)',
-  direct: 'Received directly by the accountable officer', matcheddirect: 'Direct receipt by the accountable officer matched', corrected: 'Corrected', transferredOut: 'Transferred out (unused part)' };
+  direct: 'Received directly by the accountable officer', matcheddirect: 'Direct receipt by the accountable officer matched', corrected: 'Corrected', transferredOut: 'Transferred out (unused part)', formMoved: 'Moved to another form type' };
 function historyHtml(refs, f, b) {
   const name = (id) => f.officers.find((o) => o.id === id)?.name || '';
   return `<ol class="af-hist">${(b.history || []).map((h) => `<li><b>${esc(ACTION[h.action] || h.action)}${h.officerId ? ' · ' + esc(name(h.officerId)) : ''}</b>
