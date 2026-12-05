@@ -937,6 +937,23 @@ async function denomModal(refs, f, lguId) {
 }
 // Cash Ticket (Booklet No.): the pieces per booklet corrected for a range of Booklet Nos. at once. Booklets with pieces already
 // used in Collections or counted at a cut-off keep theirs (correct those one by one with Edit).
+// Cash Ticket (Booklet No.) whose real size differs (e.g. 2,020 pcs instead of 2,000): the pieces stay correctable after
+// receipts or counts are recorded, down to the last piece already used or counted. Counts that ran to the old end follow it.
+function pcsFloor(f, b) {
+  let m = 0;
+  (b.orNos || []).forEach((x) => { m = Math.max(m, +(x.z ?? x.n) || 0); });
+  (f.cutoffs || []).forEach((c) => (c.lines || []).filter((l) => l.bookletId === b.id).forEach((l) => (l.ranges || []).forEach(([, y]) => { m = Math.max(m, +y || 0); })));
+  f.checks.filter((c) => c.bookletId === b.id).forEach((c) => { m = Math.max(m, +c.unusedTo || 0); });
+  return m ? m - b.from + 1 : 0;
+}
+async function followEnd(refs, f, b, newTo) {
+  if (+newTo === +b.to) return;
+  for (const c of (f.cutoffs || []).filter((x) => (x.lines || []).some((l) => l.bookletId === b.id))) {
+    const { id, ...rest } = c;
+    await store.save('cer_cutoff', id, { ...rest, lines: c.lines.map((l) => (l.bookletId !== b.id ? l : { ...l, ranges: (l.ranges || []).map(([x, y]) => [x, +y === +b.to ? newTo : Math.min(+y, newTo)]).filter(([x, y]) => +x <= +y) })) }, by(refs), { quiet: true });
+  }
+  for (const c of f.checks.filter((x) => x.bookletId === b.id && +x.unusedTo === +b.to)) { const { id, ...rest } = c; await store.save('cer_formcheck', id, { ...rest, unusedTo: newTo }, by(refs), { quiet: true }); }
+}
 async function setPcsModal(refs, f, lguId) {
   const locked = (b) => (b.orNos || []).length || (f.cutoffs || []).some((c) => (c.lines || []).some((l) => l.bookletId === b.id));
   let plan = null;
@@ -945,7 +962,7 @@ async function setPcsModal(refs, f, lguId) {
     if (!q || q > NS_MAX) return { error: `Enter the correct pieces per booklet (1 to ${NS_MAX.toLocaleString('en-US')}).` };
     const all = f.booklets.filter((b) => b.lguId === lguId && b.form === 'cashbn' && b.bn >= a && b.bn <= z).sort((x, y) => x.bn - y.bn);
     if (!all.length) return { error: `No Cash Ticket (Booklet No.) from BN. ${a} to BN. ${z} in this register.` };
-    const skip = all.filter(locked), list = all.filter((b) => !locked(b) && b.qty !== q);
+    const skip = all.filter((b) => locked(b) && q < pcsFloor(f, b)), list = all.filter((b) => !skip.includes(b) && b.qty !== q);
     return { a, z, q, list, skip, same: all.length - skip.length - list.length }; };
   const prev = (bg) => { const r = read(bg); const box = $('#sp-prev', bg);
     if (r.error) { box.innerHTML = int($('#sp-from', bg).value) ? `<b class="warn-t">${esc(r.error)}</b>` : ''; return; }
@@ -963,7 +980,8 @@ async function setPcsModal(refs, f, lguId) {
   const today = new Date().toISOString().slice(0, 10);
   for (const b of plan.list) {
     const to = b.from + plan.q - 1;
-    const un = Array.isArray(b.unusedAtStart) ? b.unusedAtStart.map(([x, y]) => [x, Math.min(y, to)]).filter(([x, y]) => x <= y) : b.unusedAtStart;
+    const un = Array.isArray(b.unusedAtStart) ? b.unusedAtStart.map(([x, y]) => [x, +y === +b.to ? to : Math.min(y, to)]).filter(([x, y]) => x <= y) : b.unusedAtStart;
+    if (locked(b)) await followEnd(refs, f, b, to);
     await store.save('cer_booklets', b.id, { ...strip(b), to, qty: plan.q, ...(Array.isArray(b.unusedAtStart) ? { unusedAtStart: un } : {}),
       history: [...(b.history || []), hist(refs, 'corrected', today, { note: `pieces ${b.qty} → ${plan.q} (corrected for BN. ${plan.a}–${plan.z})` })] }, by(refs), { quiet: true });
   }
@@ -1118,11 +1136,11 @@ async function editBooklet(ctx, f, b, offs) {
   const body = `<div class="af-edit">
       <div class="field"><label for="x-form">Form Type</label><select class="input" id="x-form" ${b.noSerial ? "disabled" : dis}>${(b.form === 'chk' ? AF_FORMS : formsFor(f, b.lguId)).map(([k, l]) => `<option value="${k}" ${sel(k, b.form)}>${esc(l)}</option>`).join('')}</select></div>
       ${b.noSerial ? `<div class="field"><label for="x-bn">Booklet No.</label><input class="input r mono" id="x-bn" inputmode="numeric" value="${esc(b.bn || '')}" placeholder="type the Booklet No."></div>
-      <div class="field"><label for="x-qty">Pieces in the booklet</label><input class="input r mono" id="x-qty" inputmode="numeric" value="${b.qty}" ${dis}></div>`
+      <div class="field"><label for="x-qty">Pieces in the booklet</label><input class="input r mono" id="x-qty" inputmode="numeric" value="${b.qty}">${locked ? `<span class="hint">At least ${Math.max(1, pcsFloor(f, b)).toLocaleString('en-US')} (last piece used or counted)</span>` : ''}</div>`
         : `<div class="field"><label for="x-from">Serial From</label><input class="input r mono" id="x-from" inputmode="numeric" value="${b.from}" ${dis}></div>
       <div class="field"><label for="x-to">Serial To</label><input class="input r mono" id="x-to" inputmode="numeric" value="${b.to}" ${dis}></div>`}
       ${FACE[b.form] ? `<div class="field"><label for="x-face">Face Value (₱ per piece)</label><input class="input r" id="x-face" inputmode="decimal" value="${faceOf(b)}"><span class="hint">Default ₱${FACE[b.form]}</span></div>` : ''}
-      ${locked ? '<p class="af-note af-span">Form type and serial range are locked: receipts or a Physical Check are already recorded against this booklet.</p>' : ''}
+      ${locked ? `<p class="af-note af-span">${b.noSerial ? 'Form type is locked' : 'Form type and serial range are locked'}: receipts or a Physical Check are already recorded against this booklet.${b.noSerial ? ' The pieces can still be corrected; unused pieces counted to the old end follow the new end.' : ''}</p>` : ''}
       <div class="field"><label for="x-rdate">Date Received</label><input class="input" type="date" id="x-rdate" value="${esc(b.receivedDate || '')}"></div>
       <div class="field"><label for="x-src">Received From</label><select class="input" id="x-src">${srcOptions(f, b.lguId, { extra: [['', '—']], cur: b.receivedFrom || '', bank: b.form === 'chk' || chkByCustodian(f, b.lguId) })}</select></div>
       <div class="field"><label for="x-ref">Reference</label><input class="input" id="x-ref" value="${esc(b.reference || '')}"></div>
@@ -1141,6 +1159,7 @@ async function editBooklet(ctx, f, b, offs) {
     let a, z;
     let bn;
     if (b.noSerial) { const q = int($('#x-qty', bg).value); if (!q || q > NS_MAX) return { error: `Enter the pieces (1 to ${NS_MAX.toLocaleString('en-US')}).` }; a = b.from; z = b.from + q - 1;
+      if (locked && q < pcsFloor(f, b)) return { error: `At least ${pcsFloor(f, b).toLocaleString('en-US')} pieces: piece ${pcsFloor(f, b).toLocaleString('en-US')} is already used or counted.` };
       bn = int($('#x-bn', bg).value); if (!bn) return { error: 'Enter the Booklet No.' };
       const hit = bnTaken(f, b.lguId, bn, bn, b.id); if (hit) return { error: `BN. ${bn} is already in the register.` }; }
     else {
@@ -1206,6 +1225,7 @@ async function editBooklet(ctx, f, b, offs) {
   history.push(hist(refs, 'corrected', today(), { note: changes.join('; ') + (out.why ? '. Reason: ' + out.why : '') }));
   const next = { ...strip(b), ...n, history };
   if (n.from !== b.from || n.to !== b.to) next.usedBefore = null;
+  if (locked && b.noSerial) await followEnd(refs, f, b, n.to);
   await store.save('cer_booklets', b.id, next, by(refs));
   toast('Correction saved.', 'ok');
 }
