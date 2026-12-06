@@ -232,11 +232,11 @@ function gf74a(c) {
     ...bills.map((x) => ({ Part: 'B. Cash on hand', Item: `₱${x.v}`, Qty: x.n, Amount: x.v * x.n })), { Part: 'B. Cash on hand', Item: 'Coins', Qty: '', Amount: +cnt.coins || 0 },
     ...items.map((x) => ({ Part: 'B. Cash items', Item: x.particulars, Qty: '', Amount: +x.presented || 0, Allowed: x.allowed, Disallowed: x.dis })),
     ...forms.map((x) => ({ Part: x.face ? 'C. Unused forms with money value' : 'C. Unused forms without money value', Item: x.name, Qty: x.qty, Amount: x.face ? x.amount : '', Allowed: x.text })),
-    ...A.st.map((x) => ({ Part: 'D. Statement of accountability', Item: x.label, Qty: '', Amount: x.balance, Allowed: x.inv ?? '', Disallowed: x.sh ?? '' }))];
+    ...oneColl(A).st.map((x) => ({ Part: 'D. Statement of accountability', Item: x.label, Qty: '', Amount: x.balance, Allowed: x.inv ?? '', Disallowed: x.sh ?? '' }))];
   return { html: `<div class="rp-page">${front}${back}</div>`, rows };
 }
 function soaTable(A) {
-  const st = A.st;
+  const st = oneColl(A).st;   // LGU: all collections in one column
   if (!st.length) return '<p>No accountability.</p>';
   const T = A.T;
   return `<table class="rp-t"><thead><tr><th>Nature of Funds</th>${st.map((x) => `<th class="r">${esc(x.label)}</th>`).join('')}<th class="r">Totals</th></tr></thead><tbody>

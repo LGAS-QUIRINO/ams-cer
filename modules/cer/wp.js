@@ -553,10 +553,12 @@ export async function downloadReport(c, ver) {
   // GF 74-A back: columns AF51 / CTC / Cash Advance (LGU: Collections)
   ws = wb.getWorksheet('GF-74A Back');
   const colOf = (k) => (k === 'ca' ? 'AE' : isCtcKey(k) ? 'T' : 'M');
-  const lbl = { M: A.st.some((x) => x.key === 'col-RCD' && !x.part) ? 'Collections' : 'AF51', T: 'CTC', AE: 'Cash Advance' };
+  // LGU: all collections in one column (AF 51, CTC and the rest together), as in Annex C.
+  const stB = oneColl(A).st, oneB = stB !== A.st;
+  const lbl = { M: oneB || A.st.some((x) => x.key === 'col-RCD' && !x.part) ? 'Collections' : 'AF51', T: oneB ? '' : 'CTC', AE: 'Cash Advance' };
   set(ws, 'M2', lbl.M); set(ws, 'T2', lbl.T); set(ws, 'AE2', lbl.AE); set(ws, 'A4', fmtDate(A.from));
   const tot = { beg: 0, d: 0, c: 0, bal: 0, inv: 0, sh: 0 };
-  A.st.forEach((x) => {
+  stB.forEach((x) => {
     const col = colOf(x.key), isCa = x.key === 'ca';
     set(ws, `${col}3`, x.beg); set(ws, `${col}${isCa ? 8 : 7}`, x.debit); set(ws, `${col}20`, x.debit); set(ws, `${col}${isCa ? 25 : 24}`, x.credit); set(ws, `${col}34`, x.credit);
     set(ws, `${col}36`, x.balance); set(ws, `${col}37`, x.inv); set(ws, `${col}39`, x.sh);
