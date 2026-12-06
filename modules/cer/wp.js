@@ -715,6 +715,12 @@ export async function downloadReport(c, ver) {
           if (head) { ['D', 'E', 'F'].forEach((k) => set(ws, `${k}${r}`, null)); ws.mergeCells(`B${r}:F${r}`); } else ws.mergeCells(`B${r}:C${r}`);
         });
       }
+      // Portrait, and the AF 51 / CTC / TOTAL columns (G to L) taken out, not only hidden; titles merged to F.
+      ws.pageSetup.orientation = 'portrait';
+      const wide = Object.values(ws._merges || {}).map((m) => ({ ...(m.model || m) })).filter((mm) => mm.right >= 7);
+      wide.forEach((mm) => ws.unMergeCells(mm.top, mm.left, mm.bottom, mm.right));
+      ws.spliceColumns(7, 6);
+      wide.filter((mm) => mm.left <= 6).forEach((mm) => ws.mergeCells(mm.top, mm.left, mm.bottom, 6));
     }
   }
   ws = wb.getWorksheet('Accountability-CA');
