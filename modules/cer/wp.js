@@ -647,7 +647,12 @@ export async function downloadReport(c, ver) {
     const fs = bA && !bC ? fundSplit(A1, bA.key) : null;
     const need = fs ? fs.reduce((n, g) => n + g.lines.length + 3, 0) : 0;
     let fsRows = null;   // LGU, funds: rows to lay out like the screen
-    if (fs && need <= 37) {
+    // LGU: as many funds as there are. Past the form's 37 rows, rows are added above the total (and the signatures move down).
+    const X = isLgu && fs && need > 37 ? need - 37 : 0;
+    if (X) { Object.values(ws._merges || {}).map((m) => ({ ...(m.model || m) })).filter((mm) => mm.top >= 14 && mm.top <= 50).forEach((mm) => ws.unMergeCells(mm.top, mm.left, mm.bottom, mm.right));
+      ws.spliceRows(51, 0, ...Array.from({ length: X }, () => [])); }
+    const R = (n) => (n >= 51 ? n + X : n);   // a row of the form below the table, after rows were added
+    if (fs && (need <= 37 || isLgu)) {
       const bold = (addr) => { const cl = ws.getCell(addr); cl.font = { ...(cl.font || {}), bold: true }; };
       const row = (r, label, d, c, b, strong) => { set(ws, `B${r}`, label); set(ws, `D${r}`, d); set(ws, `E${r}`, c); set(ws, `F${r}`, b); set(ws, `J${r}`, d); set(ws, `K${r}`, c); set(ws, `L${r}`, b); if (strong) ['B', 'D', 'E', 'F', 'J', 'K', 'L'].forEach((k) => bold(`${k}${r}`)); };
       let rr = 14;
@@ -660,11 +665,12 @@ export async function downloadReport(c, ver) {
         fsRows.strong.push(rr); row(rr++, `Balance, ${fmtDate(A.to)}`, g.d, g.c, g.bal, true);
       });
       fsRows.end = rr;
-      hideRows(ws, rr, 50);
+      hideRows(ws, rr, 50 + X);
       const TD = r2(fs.reduce((n, g) => n + g.d, 0)), TC = r2(fs.reduce((n, g) => n + g.c, 0));
-      set(ws, 'B51', 'TOTAL, ALL FUNDS, '); set(ws, 'C51', fmtDate(A.to)); if (fsRows) { set(ws, 'B51', `TOTAL, ALL FUNDS, ${fmtDate(A.to)}`); set(ws, 'C51', null); }
-      set(ws, 'D51', TD); set(ws, 'E51', TC); set(ws, 'F51', bA.balance); set(ws, 'J51', TD); set(ws, 'K51', TC); set(ws, 'L51', bA.balance);
-      set(ws, 'D55', prep.name); set(ws, 'D56', prep.pos); set(ws, 'D57', prep.des); set(ws, 'J55', rev.name); set(ws, 'J56', rev.pos); set(ws, 'J57', rev.des);
+      const T = R(51);
+      set(ws, `B${T}`, 'TOTAL, ALL FUNDS, '); set(ws, `C${T}`, fmtDate(A.to)); if (fsRows) { set(ws, `B${T}`, `TOTAL, ALL FUNDS, ${fmtDate(A.to)}`); set(ws, `C${T}`, null); }
+      set(ws, `D${T}`, TD); set(ws, `E${T}`, TC); set(ws, `F${T}`, bA.balance); set(ws, `J${T}`, TD); set(ws, `K${T}`, TC); set(ws, `L${T}`, bA.balance);
+      set(ws, `D${R(55)}`, prep.name); set(ws, `D${R(56)}`, prep.pos); set(ws, `D${R(57)}`, prep.des); set(ws, `J${R(55)}`, rev.name); set(ws, `J${R(56)}`, rev.pos); set(ws, `J${R(57)}`, rev.des);
     } else {
     const keys = colBooks.map((x) => x.key);
     const pa = bA ? preOf1(bA.key) : { d: 0, c: 0 }, pc = bC ? preOf1(bC.key) : { d: 0, c: 0 };
@@ -694,20 +700,21 @@ export async function downloadReport(c, ver) {
       cp('F1', 'L1'); set(ws, 'F1', 'ANNEX C'); set(ws, 'L1', null);
       ws.unMergeCells('D12:F12');
       [['D', 'Collections'], ['E', 'Deposits'], ['F', 'Balance']].forEach(([k, t]) => { cp(`${k}12`, `${k}13`); set(ws, `${k}13`, null); set(ws, `${k}12`, t); ws.getCell(`${k}12`).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; ws.mergeCells(`${k}12:${k}13`); });
-      [53, 55, 56, 57].forEach((r) => { cp(`B${r}`, `D${r}`); set(ws, `B${r}`, ws.getCell(`D${r}`).value); set(ws, `D${r}`, null);
+      [53, 55, 56, 57].map(R).forEach((r) => { cp(`B${r}`, `D${r}`); set(ws, `B${r}`, ws.getCell(`D${r}`).value); set(ws, `D${r}`, null);
         cp(`E${r}`, `J${r}`); set(ws, `E${r}`, ws.getCell(`J${r}`).value); set(ws, `J${r}`, null); });
       const beg = `Balance, ${fmtDate(A.from)}`;
       for (let r = 14; r <= 50; r++) { const b = String(ws.getCell(`B${r}`).value || ''), cv = ws.getCell(`C${r}`).value; if (b === beg || (b.trim() === 'Balance,' && cv === fmtDate(A.from))) ws.getCell(`F${r}`).numFmt = pFmt; }
-      ws.pageSetup.fitToPage = true; ws.pageSetup.fitToWidth = 1; ws.pageSetup.fitToHeight = 1; ws.pageSetup.printArea = 'B1:F57';
+      ws.pageSetup.fitToPage = true; ws.pageSetup.fitToWidth = 1; ws.pageSetup.fitToHeight = X > 20 ? 0 : 1; ws.pageSetup.printArea = `B1:F${R(57)}`;
       // Two or more funds: as on the screen. Every row the same plain font and grid, no peso signs, zeros as 0.00; the fund
       // headings shaded across the table, each fund's closing balance and the total of all funds in bold.
       if (fsRows) {
         const thin = { style: 'thin', color: { argb: 'FF555555' } }, box = { top: thin, left: thin, bottom: thin, right: thin };
         set(ws, 'B9', 'STATEMENT OF ACCOUNTABILITY'); ws.getColumn('B').width = Math.max(ws.getColumn('B').width || 0, 30);
-        const rows = [...Array(fsRows.end - 14).keys()].map((k) => 14 + k).concat([51]);
+        const rows = [...Array(fsRows.end - 14).keys()].map((k) => 14 + k).concat([R(51)]);
         rows.forEach((r) => {
-          const head = fsRows.heads.includes(r), strong = head || fsRows.strong.includes(r) || r === 51;
-          const fill = head || r === 51 ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } } : undefined;
+          const head = fsRows.heads.includes(r), strong = head || fsRows.strong.includes(r) || r === R(51);
+          ws.getRow(r).height = 16; ws.getRow(r).hidden = false;
+          const fill = head || r === R(51) ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } } : undefined;
           ['B', 'C', 'D', 'E', 'F'].forEach((k) => { const cl = ws.getCell(`${k}${r}`), num = k >= 'D';
             // a style of its own (the form's cells share theirs)
             cl.style = { font: { name: 'Arial', size: 10, bold: strong }, border: { ...box }, ...(fill ? { fill: { ...fill } } : {}),
