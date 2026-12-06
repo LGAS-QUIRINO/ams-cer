@@ -646,19 +646,23 @@ export async function downloadReport(c, ver) {
     // line is the total of all funds. Rows 14 to 50 of the form; more than that: the funds together, as before.
     const fs = bA && !bC ? fundSplit(A1, bA.key) : null;
     const need = fs ? fs.reduce((n, g) => n + g.lines.length + 3, 0) : 0;
+    let fsRows = null;   // LGU, funds: rows to lay out like the screen
     if (fs && need <= 37) {
       const bold = (addr) => { const cl = ws.getCell(addr); cl.font = { ...(cl.font || {}), bold: true }; };
       const row = (r, label, d, c, b, strong) => { set(ws, `B${r}`, label); set(ws, `D${r}`, d); set(ws, `E${r}`, c); set(ws, `F${r}`, b); set(ws, `J${r}`, d); set(ws, `K${r}`, c); set(ws, `L${r}`, b); if (strong) ['B', 'D', 'E', 'F', 'J', 'K', 'L'].forEach((k) => bold(`${k}${r}`)); };
       let rr = 14;
+      fsRows = { heads: [], strong: [] };
       fs.forEach((g) => {
+        fsRows.heads.push(rr);
         set(ws, `B${rr}`, g.fund.toUpperCase()); if (rr === 14) set(ws, 'C14', null); bold(`B${rr}`); rr++;
         row(rr++, `Balance, ${fmtDate(A.from)}`, g.pd || null, g.pc || null, g.start);
         g.lines.forEach((l) => row(rr++, mLabel(l.m), l.d, l.c, l.b));
-        row(rr++, `Balance, ${fmtDate(A.to)}`, g.d, g.c, g.bal, true);
+        fsRows.strong.push(rr); row(rr++, `Balance, ${fmtDate(A.to)}`, g.d, g.c, g.bal, true);
       });
+      fsRows.end = rr;
       hideRows(ws, rr, 50);
       const TD = r2(fs.reduce((n, g) => n + g.d, 0)), TC = r2(fs.reduce((n, g) => n + g.c, 0));
-      set(ws, 'B51', 'TOTAL, ALL FUNDS, '); set(ws, 'C51', fmtDate(A.to));
+      set(ws, 'B51', 'TOTAL, ALL FUNDS, '); set(ws, 'C51', fmtDate(A.to)); if (fsRows) { set(ws, 'B51', `TOTAL, ALL FUNDS, ${fmtDate(A.to)}`); set(ws, 'C51', null); }
       set(ws, 'D51', TD); set(ws, 'E51', TC); set(ws, 'F51', bA.balance); set(ws, 'J51', TD); set(ws, 'K51', TC); set(ws, 'L51', bA.balance);
       set(ws, 'D55', prep.name); set(ws, 'D56', prep.pos); set(ws, 'D57', prep.des); set(ws, 'J55', rev.name); set(ws, 'J56', rev.pos); set(ws, 'J57', rev.des);
     } else {
@@ -694,6 +698,23 @@ export async function downloadReport(c, ver) {
       const beg = `Balance, ${fmtDate(A.from)}`;
       for (let r = 14; r <= 50; r++) { const b = String(ws.getCell(`B${r}`).value || ''), cv = ws.getCell(`C${r}`).value; if (b === beg || (b.trim() === 'Balance,' && cv === fmtDate(A.from))) ws.getCell(`F${r}`).numFmt = pFmt; }
       ws.pageSetup.fitToPage = true; ws.pageSetup.fitToWidth = 1; ws.pageSetup.fitToHeight = 1; ws.pageSetup.printArea = 'B1:F57';
+      // Two or more funds: as on the screen. Every row the same plain font and grid, no peso signs, zeros as 0.00; the fund
+      // headings shaded across the table, each fund's closing balance and the total of all funds in bold.
+      if (fsRows) {
+        const thin = { style: 'thin', color: { argb: 'FF555555' } }, box = { top: thin, left: thin, bottom: thin, right: thin };
+        set(ws, 'B9', 'STATEMENT OF ACCOUNTABILITY'); ws.getColumn('B').width = Math.max(ws.getColumn('B').width || 0, 30);
+        const rows = [...Array(fsRows.end - 14).keys()].map((k) => 14 + k).concat([51]);
+        rows.forEach((r) => {
+          const head = fsRows.heads.includes(r), strong = head || fsRows.strong.includes(r) || r === 51;
+          const fill = head || r === 51 ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } } : undefined;
+          ['B', 'C', 'D', 'E', 'F'].forEach((k) => { const cl = ws.getCell(`${k}${r}`), num = k >= 'D';
+            // a style of its own (the form's cells share theirs)
+            cl.style = { font: { name: 'Arial', size: 10, bold: strong }, border: { ...box }, ...(fill ? { fill: { ...fill } } : {}),
+              ...(num ? { numFmt: '#,##0.00;(#,##0.00);0.00' } : {}), alignment: { horizontal: num ? 'right' : 'left', vertical: 'middle' } }; });
+          try { ws.unMergeCells(`B${r}:C${r}`); } catch (e) { /* not merged */ }
+          if (head) { ['D', 'E', 'F'].forEach((k) => set(ws, `${k}${r}`, null)); ws.mergeCells(`B${r}:F${r}`); } else ws.mergeCells(`B${r}:C${r}`);
+        });
+      }
     }
   }
   ws = wb.getWorksheet('Accountability-CA');
