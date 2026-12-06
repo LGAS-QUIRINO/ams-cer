@@ -1915,6 +1915,12 @@ export function orIn(f, x, from, to) {
 // Ending (per the register) and per Count (the cut-off). Forms typed at the cut-off that are not in the register are added
 // with the count only. Ranges are [[from, to], …]; the SAAF prints one line per range.
 // advs (optional): the cash advances; until the cut-off is entered, their check Nos. count as checks issued.
+// ORs dated on the count day whose numbers are among the unused counted at the cut-off: issued after the count (next cash
+// examination), so still unused at the count, as in the statement of accountability.
+function afterCount(b, to, count) {
+  const sameDay = mergeRanges((b.orNos || []).filter((x) => x.d === to).map((x) => [x.n, x.z ?? x.n]));
+  return sameDay.length ? subtractRanges(sameDay, subtractRanges(sameDay, count)) : [];
+}
 export function saafRows(f, officerId, exam, from, to, advs = []) {
   const out = [];
   const cut = exam ? cutoffOf(f, exam.id) : null, lines = exam ? cutoffLines(f, exam.id) : [];
@@ -1946,7 +1952,7 @@ export function saafRows(f, officerId, exam, from, to, advs = []) {
       // before the cut-off is entered, the check Nos. of the cash advances (and beginning checks) count as issued.
       const caUsed = b.form === 'chk' && count === null ? mergeRanges(advs.filter((a) => a.officerId === officerId && (!a.date || a.date <= to)).map((a) => parseInt(String(a.checkNo || '').replace(/\D/g, ''), 10))
         .filter((n) => n >= b.from && n <= b.to).map((n) => [n, n])) : [];
-      const end = b.status === 'lost' ? [] : b.form === 'chk' && count !== null ? count : b.form === 'chk' ? subtractRanges(subtractRanges([...beg, ...rec], caUsed), (b.orNos || []).filter((x) => x.d && x.d <= to).map((x) => [x.n, x.z ?? x.n])) : rawUnused(b, to);
+      const end = b.status === 'lost' ? [] : b.form === 'chk' && count !== null ? count : b.form === 'chk' ? subtractRanges(subtractRanges([...beg, ...rec], caUsed), (b.orNos || []).filter((x) => x.d && x.d <= to).map((x) => [x.n, x.z ?? x.n])) : count && !np ? mergeRanges([...rawUnused(b, to), ...afterCount(b, to, count)]) : rawUnused(b, to);
       if (!beg.length && !rec.length && !end.length && !(count && count.length)) return;
       const issued = subtractRanges([...beg, ...rec], np || !count ? end : count);
       out.push({ np, remarks: np ? 'Not presented' : '', id: b.id, form: b.form, name: FORM_SHORT[b.form] || b.form, booklet: [b.from, b.to], ns: !!b.noSerial, bn: b.bn, face: faceOf(b), beg, rec, issued, end, count,
@@ -1990,7 +1996,8 @@ export function cutoffFindings(f, o, exam, from, to) {
     const rgs = (b.orNos || []).filter((x) => x.rg && !x.beg && (!from || x.d >= from)), firstRg = rgs.length && !f.settings?.['orrange|' + o.id]?.noA ? Math.min(...rgs.map((x) => x.n)) : 0;
     const miss = []; used.forEach(([a, z]) => { for (let n = a; n <= z && miss.length < 5000; n++) if (!ors.has(n) && !(firstRg && n < firstRg)) miss.push(n); });
     if (miss.length) add(`miss|${b.id}|${miss.length}`, `${name}: ${miss.length} OR${miss.length > 1 ? 's' : ''} used before the cut-off with no collection encoded: ${rangesText(toR(miss))}.`);
-    const onUn = (b.orNos || []).filter((x) => count.some(([a, z]) => a <= x.n && x.n <= z)).map((x) => x.n);
+    // ORs dated on or after the count day on unused numbers: issued after the count (next cash examination), not a finding.
+    const onUn = (b.orNos || []).filter((x) => !(x.d && x.d >= to) && count.some(([a, z]) => a <= x.n && x.n <= z)).map((x) => x.n);
     if (onUn.length) add(`onun|${b.id}|${onUn.length}`, `${name}: ${onUn.length} OR${onUn.length > 1 ? 's' : ''} encoded on numbers still unused at the cut-off: ${rangesText(toR(onUn))}.`);
   });
   // The custodian: booklets in his stock at the count not entered at the cut-off.
