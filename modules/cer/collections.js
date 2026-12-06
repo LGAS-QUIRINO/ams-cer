@@ -192,18 +192,18 @@ export function begOr(f, x, lx, br) {
 // An OR within the scope of the audit (reports, Verification, Cashbook): after the last cash exam up to the cash count; on the
 // exam day itself unless it is of the beginning (begOr: the beginning series typed in Audit Setup, else the beginning booklet),
 // so the reports count exactly the ORs the SCDs / RCDs count.
-// An OR dated on the cash count day but numbered at or after the first unused number on hand at the count (Cash Count cut-off):
-// issued after the count, so it goes to the next cash examination. No cut-off encoded (or the booklet not in it): the date decides.
+// The cut-off (Cash Count) prevails: an OR whose number is among the unused forms counted at the cut-off was issued after the
+// count, whatever its date, so it goes to the next cash examination. No cut-off encoded (or the booklet not in it): the date decides.
 export function afterCut(f, x, exam) {
   if (!exam || !exam.id || x.bnLine) return false;
   const ls = cutoffLines(f, exam.id); if (!ls.length) return false;
   const n = +x.serial; if (!(n > 0)) return false;
   const l = ls.find((y) => !y.np && !y.ns && x.bookletId && y.bookletId === x.bookletId)
     || ls.find((y) => !y.np && !y.ns && sameF(y.form, x.form) && +y.from <= n && n <= +y.to);
-  if (!l || !(l.ranges || []).length) return false;
-  return n >= Math.min(...l.ranges.map(([a]) => +a));
+  if (!l) return false;
+  return (l.ranges || []).some(([a, z]) => +a <= n && n <= +z);
 }
-export const orInScope = (f, x, from, to, exam) => !!x.date && x.date <= to && !(x.date === to && afterCut(f, x, exam)) && (!from || x.date > from || (x.date === from && !begOr(f, x, from, begRangesOf(exam))));
+export const orInScope = (f, x, from, to, exam) => !!x.date && x.date <= to && !afterCut(f, x, exam) && (!from || x.date > from || (x.date === from && !begOr(f, x, from, begRangesOf(exam))));
 const orAmount = (o) => (o.status === 'cancelled' || o.beg ? 0 : r2((o.items || []).reduce((n, i) => n + (+i.amt || 0), 0)));
 const maxSer = (x) => (x.range ? +x.serialTo : +x.serial);
 // A series of a collector's RCD against her beginning booklets (Forms Register): its numbers already used at the last cash exam
