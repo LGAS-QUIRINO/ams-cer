@@ -681,6 +681,7 @@ export async function downloadReport(c, ver) {
     });
     hideRows(ws, rr, 50);
     set(ws, 'C51', fmtDate(A.to));
+    if (isLgu) { fsRows = { heads: [], strong: [], end: rr }; set(ws, 'B14', `Balance, ${fmtDate(A.from)}`); set(ws, 'C14', null); set(ws, 'B51', `Balance, ${fmtDate(A.to)}`); set(ws, 'C51', null); }   // laid out like the screen, below
     const sA = bA || { debit: 0, credit: 0, balance: 0 }, sC = bC || { debit: 0, credit: 0, balance: 0 };
     set(ws, 'D51', sA.debit); set(ws, 'E51', sA.credit); set(ws, 'F51', sA.balance); set(ws, 'G51', sC.debit); set(ws, 'H51', sC.credit); set(ws, 'I51', sC.balance);
     set(ws, 'J51', r2(sA.debit + sC.debit)); set(ws, 'K51', r2(sA.credit + sC.credit)); set(ws, 'L51', r2(sA.balance + sC.balance));
