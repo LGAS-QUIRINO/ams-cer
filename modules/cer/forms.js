@@ -1918,8 +1918,10 @@ export function orIn(f, x, from, to) {
 // ORs dated on the count day whose numbers are among the unused counted at the cut-off: issued after the count (next cash
 // examination), so still unused at the count, as in the statement of accountability.
 function afterCount(b, to, count) {
-  const sameDay = mergeRanges((b.orNos || []).filter((x) => x.d === to).map((x) => [x.n, x.z ?? x.n]));
-  return sameDay.length ? subtractRanges(sameDay, subtractRanges(sameDay, count)) : [];
+  // numbers as numbers (synced records may carry them as text)
+  const sameDay = mergeRanges((b.orNos || []).filter((x) => String(x.d || '').slice(0, 10) === to).map((x) => [+x.n, +(x.z ?? x.n)]).filter(([a, z]) => a > 0 && z >= a));
+  const cnt = (count || []).map(([a, z]) => [+a, +z]);
+  return sameDay.length ? subtractRanges(sameDay, subtractRanges(sameDay, cnt)) : [];
 }
 export function saafRows(f, officerId, exam, from, to, advs = []) {
   const out = [];
