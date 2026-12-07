@@ -36,6 +36,20 @@ const flat = (r) => ({ id: r.id, ...r.data });
 const strip = (x) => { const { id, ...rest } = x; return rest; };
 // A deposit's key: its report, date and amount (and the how-manyth such deposit), so editing its reference keeps the match.
 // Keys of older matches (with the reference in them) are moved over; matches of items no longer in the books are dropped.
+// Fund names compared as written, ignoring spaces at the ends and letter case.
+const fundEq = (a, b) => String(a || '').replace(/\s+/g, ' ').trim().toLowerCase() === String(b || '').replace(/\s+/g, ' ').trim().toLowerCase();
+// RCDs credited to bank (transfer, credit memo, check deposited by the payor): each bank credit typed in the RCD is a deposit to
+// find in the statement, one line each (collectors who remit to the LO too: these never pass through her).
+function bcItems(reports, audit, acct, who = () => '') {
+  const out = [];
+  reports.filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !r.pending && r.bankCredit && r.bankCredit.on).forEach((r) => {
+    const seen = {};
+    (r.bankCredit.credits || []).filter((x) => x.date && +x.amount > 0).forEach((x) => { const b = `${x.date}|${x.amount}`; seen[b] = (seen[b] || 0) + 1;
+      out.push({ key: `bc|${r.id}|${x.date}|${x.amount}|${seen[b]}`, kind: 'dep', label: 'Credited to bank', date: x.date, ref: r.bankCredit.ref || `Credited to bank${r.no ? ` · RCD No. ${r.no}` : ''}`, amount: +x.amount || 0,
+        from: `${repName(r)}${who(r.officerId) ? ` · ${who(r.officerId)}` : ''}` }); });
+  });
+  return out;
+}
 function depItems(r) {
   const seen = {};
   return (r.deposits || []).map((d) => { const b = `${d.date}|${d.amount}`; seen[b] = (seen[b] || 0) + 1;
@@ -165,18 +179,11 @@ export async function banksView(ctx) {
   const items = [];
   // Collectors who remit to the Liquidating Officer (Audit Setup): their remittances are not bank deposits.
   const toLOs = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id && e.remitToLO).map((e) => e.officerId));
-  tagSameDay(reports0.map(flat)).filter((r) => r.lguId === audit.lguId && r.fund === acct.fund && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => {
+  tagSameDay(reports0.map(flat)).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => {
     items.push({ key, old, kind: 'dep', date: d.date, ref: depRefText(d), amount: +d.amount || 0,
       from: `${r.pending ? 'Not yet reported' : repName(r)} · ${officers.find((o) => o.id === r.officerId)?.name || ''}` });
   }));
-  // RCDs credited to bank (transfer, credit memo, check deposited by the payor): each bank credit typed in the RCD is a deposit
-  // to find in the statement, one line each (collectors who remit to the LO too: these never pass through her).
-  tagSameDay(reports0.map(flat)).filter((r) => r.lguId === audit.lguId && r.fund === acct.fund && r.kind !== 'SCR' && !r.pending && r.bankCredit && r.bankCredit.on).forEach((r) => {
-    const seen = {};
-    (r.bankCredit.credits || []).filter((x) => x.date && +x.amount > 0).forEach((x) => { const b = `${x.date}|${x.amount}`; seen[b] = (seen[b] || 0) + 1;
-      items.push({ key: `bc|${r.id}|${x.date}|${x.amount}|${seen[b]}`, kind: 'dep', label: 'Credited to bank', date: x.date, ref: r.bankCredit.ref || 'Credited to bank', amount: +x.amount || 0,
-        from: `${repName(r)} · ${officers.find((o) => o.id === r.officerId)?.name || ''}` }); });
-  });
+  items.push(...bcItems(tagSameDay(reports0.map(flat)), audit, acct, (id) => officers.find((o) => o.id === id)?.name || ''));
   // Refunds of cash advances deposited in this account with no OR (Liquidation Journal): deposits to find in the statement.
   depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, kind: 'dep', label: 'Refund', date: l.date, ref: l.ref || '', amount: +l.amount || 0,
     from: `Liquidation Journal · ${officers.find((o) => o.id === l.officerId)?.name || ''}` }));
@@ -712,7 +719,8 @@ export async function bankReconSets(audit, refs) {
     if (rec.noStmt) { out.push({ ...base, state: 'nostmt', note: rec.noStmtNote || '' }); continue; }
     const items = [];
     const toLOs = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id && e.remitToLO).map((e) => e.officerId));
-    reports0.map(flat).filter((r) => r.lguId === audit.lguId && r.fund === acct.fund && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, kind: 'dep', date: d.date, ref: [r.no ? `RCD No. ${r.no}` : '', d.no ? `DS No. ${d.no}` : d.ref || ''].filter(Boolean).join(' · '), amount: +d.amount || 0 })));
+    reports0.map(flat).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, kind: 'dep', date: d.date, ref: [r.no ? `RCD No. ${r.no}` : '', d.no ? `DS No. ${d.no}` : d.ref || ''].filter(Boolean).join(' · '), amount: +d.amount || 0 })));
+    items.push(...bcItems(reports0.map(flat), audit, acct));
     advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && (() => { const ac = caAcct(a, { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; })()).forEach((a) => items.push({ key: `chk|${a.id}`, kind: 'chk', date: a.date, ref: a.checkNo, payee: a.payee || a.officerName || '', amount: +a.amount || 0 }));
     const jrChecks = bankChecksOf(jr0.map(flat), acct.id), jrNos = new Set(jrChecks.map((c) => chkNo(c.checkNo)));
     jrChecks.forEach((c) => items.push({ key: `jr|${c.id}`, kind: 'chk', date: c.date, ref: c.checkNo, payee: c.payee || '', amount: checkAmountOf(c) }));
@@ -767,7 +775,8 @@ export async function bankFindings(audit, refs) {
     if (rec.noStmt) { const cv = covOf(audit, exams0.map(flat)); add(`bkna|${acct.id}`, `${name}: bank statement not available for ${fmtDate(cv.from) || '—'} – ${fmtDate(cv.to)}; deposits and checks not verified with the bank.${rec.noStmtNote ? ' ' + rec.noStmtNote : ''}`); continue; }
     const items = [];
     const toLOs = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id && e.remitToLO).map((e) => e.officerId));
-    reports0.map(flat).filter((r) => r.lguId === audit.lguId && r.fund === acct.fund && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, kind: 'dep', date: d.date, ref: d.ref || '', amount: +d.amount || 0 })));
+    reports0.map(flat).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, kind: 'dep', date: d.date, ref: d.ref || '', amount: +d.amount || 0 })));
+    items.push(...bcItems(reports0.map(flat), audit, acct));
     advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && (() => { const ac = caAcct(a, { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; })()).forEach((a) => items.push({ key: `chk|${a.id}`, kind: 'chk', date: a.date, ref: a.checkNo, amount: +a.amount || 0 }));
     const jrChecks = bankChecksOf(jr0.map(flat), acct.id), jrNos = new Set(jrChecks.map((c) => chkNo(c.checkNo)));
     jrChecks.forEach((c) => items.push({ key: `jr|${c.id}`, kind: 'chk', date: c.date, ref: c.checkNo, amount: checkAmountOf(c) }));
