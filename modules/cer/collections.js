@@ -406,7 +406,9 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
     if (rec && !rec.pending && rec.bankCredit && rec.bankCredit.on) { const byD = {}; const typedCr = (rec.bankCredit.credits || []).filter((x) => x.date && +x.amount > 0);
       if (typedCr.length) typedCr.forEach((x) => { byD[x.date] = r2((byD[x.date] || 0) + (+x.amount || 0)); }); else own.filter((x) => !isBeg(x)).forEach((x) => { byD[x.date] = r2((byD[x.date] || 0) + amtOf(x)); });
       if (typedCr.length) bankCr = r2(typedCr.reduce((t, x) => t + (+x.amount || 0), 0));
-      rec = { ...rec, deposits: [...(rec.deposits || []).filter((d) => !d.bankAuto), ...Object.entries(byD).sort().map(([d, a]) => ({ date: d, ref: 'Credited to bank', ...(rec.bankCredit.ref ? { no: rec.bankCredit.ref } : {}), amount: a, bankAuto: true }))] }; }
+      // Typed credits: one deposit each, as in the bank statement (so each matches its own bank line); none typed: one per OR date.
+      const crs = typedCr.length ? typedCr.map((x) => [x.date, r2(+x.amount || 0)]).sort((a, b) => a[0].localeCompare(b[0])) : Object.entries(byD).sort();
+      rec = { ...rec, deposits: [...(rec.deposits || []).filter((d) => !d.bankAuto), ...crs.map(([d, a]) => ({ date: d, ref: 'Credited to bank', ...(rec.bankCredit.ref ? { no: rec.bankCredit.ref } : {}), amount: a, bankAuto: true }))] }; }
     // A Liquidating Officer's line whose collector's RCD is credited to bank: in her RCD (remittances received) and deposited
     // (credited to bank) on its date, so her undeposited is not changed; left out of her SAAF, days with the LO, late deposits.
     if (rec && (rec.remittances || []).some((m) => !m.fromCol && m.collectorId)) { const bl = [];

@@ -169,6 +169,14 @@ export async function banksView(ctx) {
     items.push({ key, old, kind: 'dep', date: d.date, ref: depRefText(d), amount: +d.amount || 0,
       from: `${r.pending ? 'Not yet reported' : repName(r)} · ${officers.find((o) => o.id === r.officerId)?.name || ''}` });
   }));
+  // RCDs credited to bank (transfer, credit memo, check deposited by the payor): each bank credit typed in the RCD is a deposit
+  // to find in the statement, one line each (collectors who remit to the LO too: these never pass through her).
+  tagSameDay(reports0.map(flat)).filter((r) => r.lguId === audit.lguId && r.fund === acct.fund && r.kind !== 'SCR' && !r.pending && r.bankCredit && r.bankCredit.on).forEach((r) => {
+    const seen = {};
+    (r.bankCredit.credits || []).filter((x) => x.date && +x.amount > 0).forEach((x) => { const b = `${x.date}|${x.amount}`; seen[b] = (seen[b] || 0) + 1;
+      items.push({ key: `bc|${r.id}|${x.date}|${x.amount}|${seen[b]}`, kind: 'dep', label: 'Credited to bank', date: x.date, ref: r.bankCredit.ref || 'Credited to bank', amount: +x.amount || 0,
+        from: `${repName(r)} · ${officers.find((o) => o.id === r.officerId)?.name || ''}` }); });
+  });
   // Refunds of cash advances deposited in this account with no OR (Liquidation Journal): deposits to find in the statement.
   depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, kind: 'dep', label: 'Refund', date: l.date, ref: l.ref || '', amount: +l.amount || 0,
     from: `Liquidation Journal · ${officers.find((o) => o.id === l.officerId)?.name || ''}` }));
