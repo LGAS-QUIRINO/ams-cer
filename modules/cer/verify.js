@@ -354,17 +354,11 @@ export async function verifyView(ctx) {
     if (!hit) add(`refund|${l.id}`, 'Cash Advances', `Refund OR No. ${l.ref} of ${fmtDate(l.date)} (₱${money(l.amount)}) is not found in Collections & Deposits.`, '#/cer/collections');
     else if (Math.abs((+hit.amount || 0) - (+l.amount || 0)) > 0.004) add(`refundamt|${l.id}`, 'Cash Advances', `Refund OR No. ${l.ref}: ₱${money(l.amount)} in Cash Advances, ₱${money(hit.amount)} in Collections & Deposits.`, '#/cer/collections');
   });
-  // Bank statements: a collector (collecting only) is checked only on the accounts he deposited to himself within the scope
-  // (the fund of a report with a deposit not remitted to the Liquidating Officer); one who only remits to the LO has none.
-  // Other officers (Liquidating, Disbursing, Treasurer): every account of the LGU, as before.
-  let bankAccts = null;
-  if ((exam.functions || []).length && exam.functions.every((x) => x === 'collecting')) {
-    const funds = new Set(f.reports.filter((r) => r.officerId === o.id && !r.pending && r.kind !== 'SCR' && r.date && (!from || r.date > from) && r.date <= to
-      && ((r.bankCredit && r.bankCredit.on) || (r.deposits || []).some((d) => !d.toLO && !d.fromLO && (+d.amount || 0) > 0))).map((r) => r.fund || ''));
-    const bk = await store.get('cer_settings', 'banks|' + audit.lguId);
-    bankAccts = new Set(((bk && !bk.deleted ? bk.data.list : null) || []).filter((a) => funds.has(a.fund || '')).map((a) => a.id));
-  }
-  (await bankFindings(audit, refs)).filter((x) => !bankAccts || bankAccts.has(String(x.key).split('|')[1])).forEach((x) => add(`bank|${x.key}`, 'Bank Statements', x.text, '#/cer/banks?a=' + audit.id, 'bank', [esc(x.text)]));
+  // Bank statements: the reconciliation of the LGU's bank accounts is the Treasurer's (Municipal / Barangay Treasurer): its
+  // findings are in his Verification only. Every officer (collectors too) gets his own deposits and bank credits not found in
+  // the bank statement.
+  const isTreas = /treasurer/i.test(o.designation || '');
+  (await bankFindings(audit, refs)).filter((x) => (x.officerId ? x.officerId === o.id : isTreas)).forEach((x) => add(`bank|${x.key}`, 'Bank Statements', x.text, '#/cer/banks?a=' + audit.id, 'bank', [esc(x.text)]));
   // Late deposits per the bank (deposit slip date vs the date the bank credited it) stay under Bank Statements.
 
   const ver = ver0.map(flat).find((v) => v.id === exam.id) || { recon: {}, decisions: {} };

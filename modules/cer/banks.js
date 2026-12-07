@@ -807,6 +807,9 @@ export async function bankFindings(audit, refs) {
     const after = (x) => { const n = +chqKey(x.ref); return x.kind === 'chk' && !x.cb && !!n && cuts.some((c) => n >= c.from && n <= c.to && n > c.last); };
     const cvF = covOf(audit, exams0.map(flat)).from;
     const dits = list.filter((x) => x.kind === 'dep' && !found[x.key]), ocs = list.filter((x) => x.kind === 'chk' && !found[x.key] && !after(x) && !preCheck(x, cvF, rec));
+    // An officer's own deposit or bank credit not found in the bank: his finding (in his own Verification), the rest the Treasurer's.
+    dits.filter((x) => x.officerId).forEach((x) => out.push({ key: `bkown|${acct.id}|${x.key}`, officerId: x.officerId,
+      text: `${name}: ${x.label === 'Credited to bank' ? 'bank credit' : x.label === 'Refund' ? 'refund deposited' : 'deposit'} of ₱${money(x.amount)} dated ${fmtDate(x.date)}${x.ref ? ` (${x.ref})` : ''} not found in the bank statement.` }));
     const dit = r2(dits.reduce((n, x) => n + x.amount, 0)), oc = r2(ocs.reduce((n, x) => n + x.amount, 0));
     const linked = new Set(Object.entries(rec.lineOf || {}).filter(([k]) => found[k]).map(([, i]) => i));
     const cand = (rec.lines || []).filter((l) => !(rec.lineOf ? linked.has(l.i) : l.matched) && !l.added && l.date <= asOf);
