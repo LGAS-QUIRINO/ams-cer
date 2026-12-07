@@ -45,7 +45,7 @@ function bcItems(reports, audit, acct, who = () => '') {
   reports.filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !r.pending && r.bankCredit && r.bankCredit.on).forEach((r) => {
     const seen = {};
     (r.bankCredit.credits || []).filter((x) => x.date && +x.amount > 0).forEach((x) => { const b = `${x.date}|${x.amount}`; seen[b] = (seen[b] || 0) + 1;
-      out.push({ key: `bc|${r.id}|${x.date}|${x.amount}|${seen[b]}`, kind: 'dep', label: 'Credited to bank', date: x.date, ref: r.bankCredit.ref || `Credited to bank${r.no ? ` · RCD No. ${r.no}` : ''}`, amount: +x.amount || 0,
+      out.push({ key: `bc|${r.id}|${x.date}|${x.amount}|${seen[b]}`, officerId: r.officerId, kind: 'dep', label: 'Credited to bank', date: x.date, ref: r.bankCredit.ref || `Credited to bank${r.no ? ` · RCD No. ${r.no}` : ''}`, amount: +x.amount || 0,
         from: `${repName(r)}${who(r.officerId) ? ` · ${who(r.officerId)}` : ''}` }); });
   });
   return out;
@@ -97,10 +97,10 @@ const bad = (m) => { toast(m, 'bad'); return false; };
 // Coverage of the cash exam: the last cash exam date (after its cut-off) (earliest among its officers) up to the cash count date.
 // The previous cash exam of the auditee (the one counted before this one) and what its bank reconciliation found for this
 // account: its items stay there; one dated before this coverage counts here only if still outstanding at that exam.
-function prevBankOf(audit, audits, recsAll, acct) {
+function prevBankOf(audit, audits, recsAll, acct, only = null) {
   // Only earlier cash exams that reconciled this account (a special cash exam of one officer, e.g. at a turnover, did not):
   // their coverage is not this account's.
-  const earlier = audits.filter((a) => a.lguId === audit.lguId && a.id !== audit.id && a.countDate && a.countDate < audit.countDate
+  const earlier = audits.filter((a) => a.lguId === audit.lguId && a.id !== audit.id && a.countDate && a.countDate < audit.countDate && (!only || only(a))
     && recsAll.some((x) => (x.id === `${a.id}|${acct.id}` || x.recId === `${a.id}|${acct.id}`) && !x.deleted));
   if (!earlier.length) return null;
   const date = earlier.map((a) => a.countDate).sort().pop();
@@ -124,6 +124,17 @@ const keepPrev = (x, cvF, prev) => {
   if (x.kind === 'dep') return !!prev.covered && x.date > prev.covered;
   return true;
 };
+// Each accountable officer has his own cut-off: a deposit, bank credit, refund or cash advance check of an officer goes by his
+// own period (his last cash exam date in this audit) and by the earlier cash exams he was in that reconciled this account;
+// another officer's cash exam (e.g. a special one at a turnover) does not decide for him. Items of no officer: the account's.
+function keeper(audit, audits, recsAll, acct, exams, cvF) {
+  const mine = exams.filter((e) => e.auditId === audit.id), byOff = {};
+  const prevAll = prevBankOf(audit, audits, recsAll, acct);
+  const prevOf = (oid) => { if (!(oid in byOff)) { const inA = new Set(exams.filter((e) => e.officerId === oid).map((e) => e.auditId));
+    byOff[oid] = prevBankOf(audit, audits, recsAll, acct, (a) => inA.has(a.id)); } return byOff[oid]; };
+  return (x) => { if (!x.officerId) return keepPrev(x, cvF, prevAll);
+    const e = mine.find((y) => y.officerId === x.officerId); return keepPrev(x, (e && e.lastExamDate) || cvF, prevOf(x.officerId)); };
+}
 export const covOf = (audit, exams) => { const ds = exams.filter((e) => e.auditId === audit.id && e.lastExamDate).map((e) => e.lastExamDate).sort(); return { from: ds[0] || '', to: audit.countDate }; };
 // The imported lines within the coverage as it is now (it may have changed since the import); the beginning balance follows.
 export function inCov(rec, cov) {
@@ -183,16 +194,16 @@ export async function banksView(ctx) {
   // Collectors who remit to the Liquidating Officer (Audit Setup): their remittances are not bank deposits.
   const toLOs = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id && e.remitToLO).map((e) => e.officerId));
   tagSameDay(reports0.map(flat)).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => {
-    items.push({ key, old, kind: 'dep', date: d.date, ref: depRefText(d), amount: +d.amount || 0,
+    items.push({ key, old, officerId: r.officerId, kind: 'dep', date: d.date, ref: depRefText(d), amount: +d.amount || 0,
       from: `${r.pending ? 'Not yet reported' : repName(r)} · ${officers.find((o) => o.id === r.officerId)?.name || ''}` });
   }));
   items.push(...bcItems(tagSameDay(reports0.map(flat)), audit, acct, (id) => officers.find((o) => o.id === id)?.name || ''));
   // Refunds of cash advances deposited in this account with no OR (Liquidation Journal): deposits to find in the statement.
-  depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, kind: 'dep', label: 'Refund', date: l.date, ref: l.ref || '', amount: +l.amount || 0,
+  depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, officerId: l.officerId, kind: 'dep', label: 'Refund', date: l.date, ref: l.ref || '', amount: +l.amount || 0,
     from: `Liquidation Journal · ${officers.find((o) => o.id === l.officerId)?.name || ''}` }));
   // Cash advance checks of this account only (the fund of the check's checkbook; not identified → the first account).
   const fxB = { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }; const caOfAcct = (a) => { const ac = caAcct(a, fxB); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; };
-  advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && caOfAcct(a)).forEach((a) => items.push({ key: `chk|${a.id}`, kind: 'chk', date: a.date, ref: a.checkNo, amount: +a.amount || 0,
+  advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && caOfAcct(a)).forEach((a) => items.push({ key: `chk|${a.id}`, officerId: a.officerId, kind: 'chk', date: a.date, ref: a.checkNo, amount: +a.amount || 0,
     from: `Cash advance · ${officers.find((o) => o.id === a.officerId)?.name || ''}` }));
   // Checks in the Check Disbursements Journal of this account (cash advances come with Cash Advances above).
   const jrChecks = bankChecksOf(jr0.map(flat), acct.id), jrNos = new Set(jrChecks.map((c) => chkNo(c.checkNo)));
@@ -207,8 +218,8 @@ export async function banksView(ctx) {
   (remOf(settings, audit.lguId).list || []).filter((r) => remAcctId(r, accounts) === acct.id).forEach((r) => items.push({ key: `tx|${r.id}`, kind: 'chk', cb: true, win: 3, label: 'Tax payment', date: r.date, ref: remText(r).replace('Remittance of taxes withheld · ', ''), amount: +r.amount || 0, from: 'Tax Remittances' }));
   // Matches kept in step with the books (a deposit edited or removed).
   const tidy = tidyFound(rec, items); rec.found = tidy.found; rec.lineOf = tidy.lineOf;
-  const prevB = prevBankOf(audit, audits0.map(flat), recs0.map(flat), acct);
-  const list = items.filter((x) => x.date && x.date <= asOf && !foundElsewhere.has(x.key) && keepPrev(x, cov.from, prevB)).sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.kind.localeCompare(b.kind));
+  const keep = keeper(audit, audits0.map(flat), recs0.map(flat), acct, exams0.map(flat), cov.from);
+  const list = items.filter((x) => x.date && x.date <= asOf && !foundElsewhere.has(x.key) && keep(x)).sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.kind.localeCompare(b.kind));
   // Cut-off (Cash Count): the last check written in each checkbook at the count. A check numbered after it, in the same checkbook,
   // was issued after the cut-off: not an outstanding check of this examination.
   const examIds = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id).map((e) => e.id));
@@ -722,12 +733,12 @@ export async function bankReconSets(audit, refs) {
     if (rec.noStmt) { out.push({ ...base, state: 'nostmt', note: rec.noStmtNote || '' }); continue; }
     const items = [];
     const toLOs = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id && e.remitToLO).map((e) => e.officerId));
-    reports0.map(flat).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, kind: 'dep', date: d.date, ref: [r.no ? `RCD No. ${r.no}` : '', d.no ? `DS No. ${d.no}` : d.ref || ''].filter(Boolean).join(' · '), amount: +d.amount || 0 })));
+    reports0.map(flat).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, officerId: r.officerId, kind: 'dep', date: d.date, ref: [r.no ? `RCD No. ${r.no}` : '', d.no ? `DS No. ${d.no}` : d.ref || ''].filter(Boolean).join(' · '), amount: +d.amount || 0 })));
     items.push(...bcItems(reports0.map(flat), audit, acct));
-    advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && (() => { const ac = caAcct(a, { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; })()).forEach((a) => items.push({ key: `chk|${a.id}`, kind: 'chk', date: a.date, ref: a.checkNo, payee: a.payee || a.officerName || '', amount: +a.amount || 0 }));
+    advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && (() => { const ac = caAcct(a, { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; })()).forEach((a) => items.push({ key: `chk|${a.id}`, officerId: a.officerId, kind: 'chk', date: a.date, ref: a.checkNo, payee: a.payee || a.officerName || '', amount: +a.amount || 0 }));
     const jrChecks = bankChecksOf(jr0.map(flat), acct.id), jrNos = new Set(jrChecks.map((c) => chkNo(c.checkNo)));
     jrChecks.forEach((c) => items.push({ key: `jr|${c.id}`, kind: 'chk', date: c.date, ref: c.checkNo, payee: c.payee || '', amount: checkAmountOf(c) }));
-    depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, kind: 'dep', label: 'Refund', date: l.date, ref: `Refund${l.ref ? ' · ' + l.ref : ''}`, amount: +l.amount || 0 }));
+    depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, officerId: l.officerId, kind: 'dep', label: 'Refund', date: l.date, ref: `Refund${l.ref ? ' · ' + l.ref : ''}`, amount: +l.amount || 0 }));
     (rec.otherChecks || []).filter((c) => !jrNos.has(chkNo(c.checkNo))).forEach((c) => items.push({ key: `oth|${c.id}`, kind: 'chk', date: c.date, ref: c.checkNo, payee: c.payee || '', amount: +c.amount || 0 }));
     items.push(...cashbookItems(settings0.map(flat), examIds, acct.id));
     (remOf(Object.fromEntries(settings0.map((x) => [x.id, x.data])), audit.lguId).list || []).filter((r) => remAcctId(r, accounts) === acct.id).forEach((r) => items.push({ key: `tx|${r.id}`, kind: 'chk', cb: true, win: 3, date: r.date, ref: remText(r), amount: +r.amount || 0 }));
@@ -735,9 +746,9 @@ export async function bankReconSets(audit, refs) {
       transfersInto(jr0.map(flat), acct, audit.lguId).filter((c) => !cbCr.some((x) => typedTransfer(c, { date: x.date, amount: x.amount, text: x.ref })))
         .forEach((c) => items.push({ key: `tr|${c.id}`, kind: 'dep', date: c.date, ref: `Check No. ${c.checkNo}`, amount: checkAmountOf(c) })); }
     const tidy = tidyFound(rec, items); const found = tidy.found; rec.found = tidy.found; rec.lineOf = tidy.lineOf;
-    const prevB = prevBankOf(audit, audits0.map(flat), recsAll, acct);
     const cv = covOf(audit, exams0.map(flat));
-    const list = items.filter((x) => x.date && x.date <= asOf && keepPrev(x, cv.from, prevB));
+    const keep = keeper(audit, audits0.map(flat), recsAll, acct, exams0.map(flat), cv.from);
+    const list = items.filter((x) => x.date && x.date <= asOf && keep(x));
     const after = (x) => { const n = +chqKey(x.ref); return x.kind === 'chk' && !x.cb && !!n && cuts.some((c) => n >= c.from && n <= c.to && n > c.last); };
     const dits = list.filter((x) => x.kind === 'dep' && !found[x.key]), ocs = list.filter((x) => x.kind === 'chk' && !found[x.key] && !after(x) && !preCheck(x, cv.from, rec));
     const linked = new Set(Object.entries(rec.lineOf || {}).filter(([k]) => found[k]).map(([, i]) => i));
@@ -778,12 +789,12 @@ export async function bankFindings(audit, refs) {
     if (rec.noStmt) { const cv = covOf(audit, exams0.map(flat)); add(`bkna|${acct.id}`, `${name}: bank statement not available for ${fmtDate(cv.from) || '—'} – ${fmtDate(cv.to)}; deposits and checks not verified with the bank.${rec.noStmtNote ? ' ' + rec.noStmtNote : ''}`); continue; }
     const items = [];
     const toLOs = new Set(exams0.map(flat).filter((e) => e.auditId === audit.id && e.remitToLO).map((e) => e.officerId));
-    reports0.map(flat).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, kind: 'dep', date: d.date, ref: d.ref || '', amount: +d.amount || 0 })));
+    reports0.map(flat).filter((r) => r.lguId === audit.lguId && fundEq(r.fund, acct.fund) && r.kind !== 'SCR' && !toLOs.has(r.officerId)).forEach((r) => depItems(r).filter(({ d }) => !d.toLO).forEach(({ d, key, old }) => items.push({ key, old, officerId: r.officerId, kind: 'dep', date: d.date, ref: d.ref || '', amount: +d.amount || 0 })));
     items.push(...bcItems(reports0.map(flat), audit, acct));
-    advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && (() => { const ac = caAcct(a, { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; })()).forEach((a) => items.push({ key: `chk|${a.id}`, kind: 'chk', date: a.date, ref: a.checkNo, amount: +a.amount || 0 }));
+    advs0.map(flat).filter((a) => a.lguId === audit.lguId && !a.beg && (() => { const ac = caAcct(a, { booklets: books0.map(flat), accounts, jr: jr0.map(flat) }); return ac ? ac.id === acct.id : acct.id === accounts[0]?.id; })()).forEach((a) => items.push({ key: `chk|${a.id}`, officerId: a.officerId, kind: 'chk', date: a.date, ref: a.checkNo, amount: +a.amount || 0 }));
     const jrChecks = bankChecksOf(jr0.map(flat), acct.id), jrNos = new Set(jrChecks.map((c) => chkNo(c.checkNo)));
     jrChecks.forEach((c) => items.push({ key: `jr|${c.id}`, kind: 'chk', date: c.date, ref: c.checkNo, amount: checkAmountOf(c) }));
-    depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, kind: 'dep', label: 'Refund', date: l.date, ref: l.ref || '', amount: +l.amount || 0 }));
+    depRefunds(liq0.map(flat), audit.lguId, acct, accounts).forEach((l) => items.push({ key: `rf|${l.id}`, officerId: l.officerId, kind: 'dep', label: 'Refund', date: l.date, ref: l.ref || '', amount: +l.amount || 0 }));
     (rec.otherChecks || []).filter((c) => !jrNos.has(chkNo(c.checkNo))).forEach((c) => items.push({ key: `oth|${c.id}`, kind: 'chk', date: c.date, ref: c.checkNo, amount: +c.amount || 0 }));
     items.push(...cashbookItems(settings0.map(flat), examIds, acct.id));
     (remOf(Object.fromEntries(settings0.map((x) => [x.id, x.data])), audit.lguId).list || []).filter((r) => remAcctId(r, accounts) === acct.id).forEach((r) => items.push({ key: `tx|${r.id}`, kind: 'chk', cb: true, win: 3, date: r.date, ref: remText(r), amount: +r.amount || 0 }));
@@ -791,8 +802,8 @@ export async function bankFindings(audit, refs) {
       transfersInto(jr0.map(flat), acct, audit.lguId).filter((c) => !cbCr.some((x) => typedTransfer(c, { date: x.date, amount: x.amount, text: x.ref })))
         .forEach((c) => items.push({ key: `tr|${c.id}`, kind: 'dep', date: c.date, ref: `Check No. ${c.checkNo}`, amount: checkAmountOf(c) })); }
     const tidy = tidyFound(rec, items); const found = tidy.found; rec.found = tidy.found; rec.lineOf = tidy.lineOf;
-    const prevB = prevBankOf(audit, audits0.map(flat), recsAll, acct);
-    const list = items.filter((x) => x.date && x.date <= asOf && keepPrev(x, covOf(audit, exams0.map(flat)).from, prevB));
+    const keep = keeper(audit, audits0.map(flat), recsAll, acct, exams0.map(flat), covOf(audit, exams0.map(flat)).from);
+    const list = items.filter((x) => x.date && x.date <= asOf && keep(x));
     const after = (x) => { const n = +chqKey(x.ref); return x.kind === 'chk' && !x.cb && !!n && cuts.some((c) => n >= c.from && n <= c.to && n > c.last); };
     const cvF = covOf(audit, exams0.map(flat)).from;
     const dits = list.filter((x) => x.kind === 'dep' && !found[x.key]), ocs = list.filter((x) => x.kind === 'chk' && !found[x.key] && !after(x) && !preCheck(x, cvF, rec));
