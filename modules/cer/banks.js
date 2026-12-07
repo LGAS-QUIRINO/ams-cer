@@ -98,7 +98,10 @@ const bad = (m) => { toast(m, 'bad'); return false; };
 // The previous cash exam of the auditee (the one counted before this one) and what its bank reconciliation found for this
 // account: its items stay there; one dated before this coverage counts here only if still outstanding at that exam.
 function prevBankOf(audit, audits, recsAll, acct) {
-  const earlier = audits.filter((a) => a.lguId === audit.lguId && a.id !== audit.id && a.countDate && a.countDate < audit.countDate);
+  // Only earlier cash exams that reconciled this account (a special cash exam of one officer, e.g. at a turnover, did not):
+  // their coverage is not this account's.
+  const earlier = audits.filter((a) => a.lguId === audit.lguId && a.id !== audit.id && a.countDate && a.countDate < audit.countDate
+    && recsAll.some((x) => (x.id === `${a.id}|${acct.id}` || x.recId === `${a.id}|${acct.id}`) && !x.deleted));
   if (!earlier.length) return null;
   const date = earlier.map((a) => a.countDate).sort().pop();
   // Every earlier reconciliation of this account: what it found, and up to when its statement went.
