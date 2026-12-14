@@ -1918,12 +1918,15 @@ function wireAll(c) {
       if (c.audit.countDate && date > c.audit.countDate) { const ok = await modal({ title: 'Date after the cash count?', body: `<p style="margin:0">The date ${esc(fmtDate(date))} is after the cash count on ${esc(fmtDate(c.audit.countDate))}. Save it anyway?</p>`, buttons: [{ label: 'Go back', value: false }, { label: 'Save', cls: 'primary', value: true }] }); if (!ok) return; }
       const lx = c.exam.lastExamDate;
       const rec = { lguId: audit.lguId, officerId: o.id, form: 'cashbn', bookletId: b.id, bnLine: true, range: true, pcs: q, date, status: 'issued', items: [{ p, amt }], amount: amt, fund: c.curFund,
-        reportId: c.cur.pending || hasRange(c.cur) ? placeIn(c.fig.chains[c.curKey], date, 0, 'cashbn') : c.selId, ...(lx && date < lx ? { beg: true } : {}) };
+        // Into the RCD chosen in tab 1 (cash tickets have no number for its OR Range to place them by); "Not yet in an RCD": the one covering the date.
+        reportId: c.cur.pending ? placeIn(c.fig.chains[c.curKey], date, 0, 'cashbn') : c.selId, ...(lx && date < lx ? { beg: true } : {}) };
       $('#bn-enter').disabled = true;
       try {
         Object.assign(LASTC, { date, bnBk: b.id, bnPart: p, form: 'cashbn' });
         lightOn(o); await store.save('cer_ors', newId('ceror'), rec, by(refs), { quiet: true });
-        if (fastRow(rec, `BN. ${b.bn} · ${q.toLocaleString('en-US')} pcs`)) {
+        // An RCD counting its cash tickets (pieces to go): redrawn, so the count moves.
+        const counting = ($('.cd-rprog')?.textContent || '').includes('Cash Ticket · BN.');
+        if (!counting && fastRow(rec, `BN. ${b.bn} · ${q.toLocaleString('en-US')} pcs`)) {
           const op = bkSel.selectedOptions[0]; if (op) { const lf = Math.max(0, left() - q); op.dataset.left = lf; op.textContent = op.textContent.replace(/[\d,]+ pcs left/, `${lf.toLocaleString('en-US')} pcs left`); }
           pcsIn.value = ''; amtIn.value = '';
         } else emitChange('local');
