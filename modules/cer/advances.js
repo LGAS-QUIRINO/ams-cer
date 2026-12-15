@@ -14,7 +14,7 @@ import { store, newId } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { hasRole, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num } from './cer.js';
 import { exportXlsx, loadXlsx, excelDate } from './forms.js';
-import { prevSys, afterLast, carriedOpen } from './funds.js';
+import { prevSys, afterLast, carriedOpen, caAcct } from './funds.js';
 import { emitChange } from '../../js/store.js';
 
 const canEncode = (refs) => hasRole(refs, 'staff', 'member', 'atl', 'sa', 'admin');
@@ -46,7 +46,7 @@ function figures(advs, liqs) {
 export const liqText = (l, a) => l.particulars || (l.advanceId === FIFO ? `${l.type === 'refund' ? 'Refund' : 'Liquidation'} of cash advances (check not identified)` : '') || `${l.type === 'refund' ? (l.deposited ? 'Refund (deposited in the bank, no OR)' : 'Refund') : 'Liquidation'} of ${a && !a.rest && a.checkNo ? `cash advance under Check No. ${a.checkNo}` : 'the beginning cash advance'}`;
 export async function advancesView(ctx) {
   const { refs, q } = ctx;
-  const [audits0, exams0, officers0, advs0, liqs0] = await Promise.all(['cer_audits', 'cer_exams', 'cer_officers', 'cer_cashadv', 'cer_liquid'].map(listT));
+  const [audits0, exams0, officers0, advs0, liqs0, set0, books0, jr0] = await Promise.all(['cer_audits', 'cer_exams', 'cer_officers', 'cer_cashadv', 'cer_liquid', 'cer_settings', 'cer_booklets', 'src_ckdj'].map(listT));
   await loadCer();   // the cycles
   const audits = audits0.map(flat).filter((a) => mayView(refs, refs.lgu[a.lguId]) && (cycleOk(a) || a.id === q.get('a'))).sort((a, b) => String(b.countDate).localeCompare(String(a.countDate)));
   const officers = officers0.map(flat);
@@ -66,6 +66,15 @@ export async function advancesView(ctx) {
   if (!exam) return { crumb, body: hello + top() + '<div class="panel"><div class="empty"><b>No accountable officer in this cash examination.</b>Add the officers in Audit Setup.</div></div>', wire: wireTop };
 
   const o = exam.o;
+  // The bank account (and fund) of each check: chosen when encoded, else from the check No. (Check Disbursements Journal, then
+  // the checkbook in the Forms Register); neither: "Fund not identified".
+  const bkSet = set0.find((r) => r.id === 'banks|' + audit.lguId && !r.deleted);
+  const accounts = (bkSet ? bkSet.data.list : null) || [];
+  const actx = { accounts, booklets: books0.map(flat), jr: jr0.map(flat) };
+  const acctTxt = (x) => `${x.bank || 'Bank'} · ${x.accountNo || '—'} · ${x.fund}`;
+  const acctOpts = (sel) => `<option value="">From the check No.</option>${accounts.map((x) => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(acctTxt(x))}</option>`).join('')}`;
+  const acctCell = (a) => { if (a.rest) return '<span class="dim">—</span>'; const ac = caAcct(a, actx);
+    return ac ? `${esc(`${ac.accountNo || '—'} · ${ac.fund}`)}${a.acctId ? '' : ' <span class="dim">(from the check No.)</span>'}` : '<span class="pill p-part">Fund not identified</span>'; };
   const allAdv = advs0.map(flat).filter((a) => a.officerId === o.id);
   // A cash exam following another one in the system: only this period's checks (after the last cash exam, up to the count);
   // the previous exam's checks still unliquidated at its count come in as beginning checks; the others stay with it.
@@ -107,12 +116,13 @@ export async function advancesView(ctx) {
         <div class="field"><label for="ca-check">Check No.</label><input class="input mono" id="ca-check" autocomplete="off"></div>
         <div class="field"><label for="ca-part">Particulars</label><input class="input" id="ca-part" autocomplete="off"></div>
         <div class="field"><label for="ca-amt">Amount (₱)</label><input class="input r" id="ca-amt" inputmode="decimal" autocomplete="off"></div>
+        <div class="field"><label for="ca-acct">Bank account</label><select class="input" id="ca-acct">${acctOpts(LAST.caAcct || '')}</select></div>
         <button class="btn primary" type="button" id="ca-enter">Enter</button></div>
       <div class="ca-tools"><a href="#" class="cd-link" data-tpl="ca">Template</a><button class="btn sm" type="button" data-imp="ca">Import from Excel</button></div>` : ''}
-    ${list.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Check No.</th><th scope="col">Particulars</th><th scope="col" class="r">Amount (₱)</th><th scope="col" class="r">Liquidated (₱)</th><th scope="col" class="r">Balance (₱)</th><th scope="col">Status</th><th scope="col" class="r"></th></tr></thead>
-      <tbody>${sorted.map((a) => `<tr${a.beg ? ' class="cd-begrow"' : ''}><td>${esc(fmtDate(a.date))}</td><td class="mono">${a.rest ? '<span class="dim">—</span>' : `<b>${esc(a.checkNo)}</b>${a.beg ? ' <span class="pill blue ca-begtag">Beginning</span>' : ''}${a.fromJournal ? ' <span class="pill sd-ca">Journal</span>' : a.inJournal ? ' <span class="pill p-part" title="Also in the Check Disbursements Journal: delete this one to use the journal">Also in the journal</span>' : ''}`}</td><td>${esc(a.particulars || '')}</td><td class="r">${money(a.amount)}</td><td class="r">${money(a.liq)}</td><td class="r"><b>${money(a.bal)}</b></td>
+    ${list.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Check No.</th><th scope="col">Particulars</th><th scope="col">Bank account · Fund</th><th scope="col" class="r">Amount (₱)</th><th scope="col" class="r">Liquidated (₱)</th><th scope="col" class="r">Balance (₱)</th><th scope="col">Status</th><th scope="col" class="r"></th></tr></thead>
+      <tbody>${sorted.map((a) => `<tr${a.beg ? ' class="cd-begrow"' : ''}><td>${esc(fmtDate(a.date))}</td><td class="mono">${a.rest ? '<span class="dim">—</span>' : `<b>${esc(a.checkNo)}</b>${a.beg ? ' <span class="pill blue ca-begtag">Beginning</span>' : ''}${a.fromJournal ? ' <span class="pill sd-ca">Journal</span>' : a.inJournal ? ' <span class="pill p-part" title="Also in the Check Disbursements Journal: delete this one to use the journal">Also in the journal</span>' : ''}`}</td><td>${esc(a.particulars || '')}</td><td>${acctCell(a)}</td><td class="r">${money(a.amount)}</td><td class="r">${money(a.liq)}</td><td class="r"><b>${money(a.bal)}</b></td>
         <td><span class="pill ${a.st[0]}">${a.st[1]}</span></td><td class="r">${a.beg && !a.rest ? `<a class="btn sm" href="#/cer/setup?a=${esc(audit.id)}&o=${esc(exam.id)}" title="Beginning checks are edited in Audit Setup, Beginning Balances">Setup</a>` : a.fromJournal ? `<a class="btn sm" href="#/src?l=${esc(a.lguId)}" title="Edited in Source Documents, Check Disbursements Journal">Journal</a>` : enc && !a.beg ? `<button class="btn sm" type="button" data-eca="${esc(a.id)}" aria-label="Edit check ${esc(a.checkNo)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody>
-      <tfoot><tr class="cd-foot"><td colspan="3">Total</td><td class="r">${money(r2(beg + totCa))}</td><td class="r">${money(r2(list.reduce((n, a) => n + a.liq, 0)))}</td><td class="r">${money(r2(list.reduce((n, a) => n + a.bal, 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
+      <tfoot><tr class="cd-foot"><td colspan="4">Total</td><td class="r">${money(r2(beg + totCa))}</td><td class="r">${money(r2(list.reduce((n, a) => n + a.liq, 0)))}</td><td class="r">${money(r2(list.reduce((n, a) => n + a.bal, 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
       : `<div class="empty"><b>No cash advance encoded for this officer yet.</b>${enc ? 'Enter each check issued to the officer as a cash advance.' : ''}</div>`}
     ${noFn ? '<p class="af-note">This officer has no Disbursing, Special Disbursing or Petty Cash Custodian function ticked in Audit Setup.</p>' : ''}`;
 
@@ -168,9 +178,9 @@ export async function advancesView(ctx) {
     if (ce) {
       amtBlur('#ca-amt'); enterOn(['#ca-check', '#ca-part', '#ca-amt'], '#ca-enter');
       ce.onclick = async () => {
-        const v = { date: $('#ca-date').value, checkNo: $('#ca-check').value.trim(), particulars: $('#ca-part').value.trim(), amount: num($('#ca-amt').value) };
+        const v = { date: $('#ca-date').value, checkNo: $('#ca-check').value.trim(), particulars: $('#ca-part').value.trim(), amount: num($('#ca-amt').value), acctId: $('#ca-acct').value || '' };
         const err = checkAdv(v, allAdv, ''); if (err) return bad(err);
-        LAST.caDate = v.date; LAST.focus = 'ca';
+        LAST.caDate = v.date; LAST.caAcct = v.acctId; LAST.focus = 'ca';
         await store.save('cer_cashadv', newId('cerca'), { ...base, ...v }, by(refs));
         toast(`Check No. ${v.checkNo} saved.`, 'ok');
       };
@@ -190,12 +200,12 @@ export async function advancesView(ctx) {
       };
     }
     $$('[data-tpl]').forEach((a) => { a.onclick = async (e) => { e.preventDefault(); try { const XLSX = await loadXlsx();
-      const head = a.dataset.tpl === 'ca' ? ['Date', 'Check No.', 'Particulars', 'Amount'] : ['Type', 'Date', 'LR No. / Reference', 'Particulars', 'Amount', 'For Check No.'];
+      const head = a.dataset.tpl === 'ca' ? ['Date', 'Check No.', 'Particulars', 'Amount', 'Account No. (optional)'] : ['Type', 'Date', 'LR No. / Reference', 'Particulars', 'Amount', 'For Check No.'];
       const ws = XLSX.utils.aoa_to_sheet([head]); ws['!cols'] = head.map((h) => ({ wch: h === 'Particulars' ? 40 : 16 }));
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, a.dataset.tpl === 'ca' ? 'Cash Advances' : 'Liquidations'); XLSX.writeFile(wb, a.dataset.tpl === 'ca' ? 'Cash Advance Import Template.xlsx' : 'Liquidation Import Template.xlsx');
     } catch (err) { toast(err.message || String(err), 'bad'); } }; });
-    $$('[data-imp]').forEach((b) => { b.onclick = () => importRows(b.dataset.imp, { refs, base, allAdv, list, o }); });
-    $$('[data-eca]').forEach((b) => { b.onclick = () => editAdv(refs, list.find((a) => a.id === b.dataset.eca), allAdv, liqs); });
+    $$('[data-imp]').forEach((b) => { b.onclick = () => importRows(b.dataset.imp, { refs, base, allAdv, list, o, accounts }); });
+    $$('[data-eca]').forEach((b) => { b.onclick = () => editAdv(refs, list.find((a) => a.id === b.dataset.eca), allAdv, liqs, acctOpts); });
     $$('[data-elq]').forEach((b) => { b.onclick = () => editLiq(refs, liqs.find((l) => l.id === b.dataset.elq), list, outOf); });
     if (LAST.focus) { const el = $(LAST.focus === 'ca' ? '#ca-check' : '#lq-ref'); if (el) el.focus(); LAST.focus = ''; }
   } };
@@ -224,16 +234,17 @@ async function okOver(a, amount, already) {
     buttons: [{ label: 'Go back', value: false }, { label: 'Save', cls: 'primary', value: true }] });
 }
 
-async function editAdv(refs, a, advs, liqs) {
+async function editAdv(refs, a, advs, liqs, acctOpts) {
   if (!a) return;
   let act = null;
   const v = await modal({ title: `Edit Check No. ${a.checkNo}`,
     body: `<div class="cd-g2"><div class="field"><label for="ea-date">Date</label><input class="input" type="date" id="ea-date" value="${esc(a.date)}"></div>
       <div class="field"><label for="ea-check">Check No.</label><input class="input mono" id="ea-check" value="${esc(a.checkNo)}"></div>
       <div class="field"><label for="ea-part">Particulars</label><input class="input" id="ea-part" value="${esc(a.particulars || '')}"></div>
-      <div class="field"><label for="ea-amt">Amount (₱)</label><input class="input r" id="ea-amt" inputmode="decimal" value="${esc(money(a.amount))}"></div></div>`,
+      <div class="field"><label for="ea-amt">Amount (₱)</label><input class="input r" id="ea-amt" inputmode="decimal" value="${esc(money(a.amount))}"></div>
+      <div class="field"><label for="ea-acct">Bank account</label><select class="input" id="ea-acct">${acctOpts(a.acctId || '')}</select></div></div>`,
     buttons: [{ label: 'Delete', value: 'del' }, { label: 'Cancel', value: null }, { label: 'Save', cls: 'primary', value: 'save', check: (bg) => {
-      const x = { date: $('#ea-date', bg).value, checkNo: $('#ea-check', bg).value.trim(), particulars: $('#ea-part', bg).value.trim(), amount: num($('#ea-amt', bg).value) };
+      const x = { date: $('#ea-date', bg).value, checkNo: $('#ea-check', bg).value.trim(), particulars: $('#ea-part', bg).value.trim(), amount: num($('#ea-amt', bg).value), acctId: $('#ea-acct', bg).value || '' };
       const err = checkAdv(x, advs, a.id); if (err) return bad(err);
       act = x; return true;
     } }] });
@@ -277,13 +288,13 @@ async function editLiq(refs, l, list, outOf) {
 
 /* ---------- Import from Excel: cash advance checks, or liquidations ---------- */
 async function importRows(kind, c) {
-  const { refs, base, allAdv, list, o } = c;
+  const { refs, base, allAdv, list, o, accounts = [] } = c;
   const isCa = kind === 'ca';
   let plan = null;
   const read = async (file) => {
     const XLSX = await loadXlsx();
     const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-    const cols = isCa ? [['date', /date/i], ['no', /check|cheque/i], ['part', /particular|payee|description/i], ['amt', /amount|amt/i]]
+    const cols = isCa ? [['acct', /account/i], ['date', /date/i], ['no', /check|cheque/i], ['part', /particular|payee|description/i], ['amt', /amount|amt/i]]
       : [['date', /date/i], ['type', /^\s*type\s*$/i], ['for', /for\s*check|check\s*no|cheque/i], ['ref', /lr|ref|jev|or\s*no/i], ['part', /particular|description/i], ['amt', /amount|amt/i]];
     let sheet = null;
     for (const n of wb.SheetNames) {
@@ -314,7 +325,10 @@ async function importRows(kind, c) {
         if (!checkNo) { problems.push({ line, why: 'Check No. is missing.' }); return; }
         if (taken.has(tk(checkNo))) { problems.push({ line, why: `Check No. ${checkNo} is already encoded.` }); return; }
         taken.add(tk(checkNo));
-        add.push({ date, checkNo, particulars, amount, show: checkNo });
+        // Account No. (optional): one of the LGU's bank accounts in Bank Statements; blank: from the check No.
+        const aTx = key(get(row, 'acct')), ac = aTx ? accounts.find((x) => key(x.accountNo) === aTx) : null;
+        if (aTx && !ac) { problems.push({ line, why: `Account No. ${get(row, 'acct')} is not a bank account of the LGU in Bank Statements.` }); return; }
+        add.push({ date, checkNo, particulars, amount, ...(ac ? { acctId: ac.id } : {}), show: checkNo + (ac ? ` · ${ac.accountNo}` : '') });
       } else {
         const ref = String(get(row, 'ref') ?? '').trim();
         if (!ref) { problems.push({ line, why: 'LR No. / Reference is missing.' }); return; }
