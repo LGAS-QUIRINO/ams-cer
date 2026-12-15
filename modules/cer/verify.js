@@ -586,8 +586,11 @@ function cashbookFindings(f, o, exam, from, to) {
   const amt = (x) => r2((x.items || []).reduce((n, i) => n + (+i.amt || 0), 0));
   const loName = (r) => f.officers.find((x) => x.id === r.officerId)?.name || 'the Liquidating Officer';
   const one = (col, bal) => {
-    const mine = f.ors.filter((x) => x.officerId === col.id && x.range);
+    // Lines by OR range from the cashbook (not cash tickets by booklet, which are pieces, not OR ranges).
+    const mine = f.ors.filter((x) => x.officerId === col.id && x.range && !x.bnLine);
     if (!mine.length) return;
+    // ORs encoded one by one count too: a series received by the LO is in the books if the collector's ORs cover it.
+    const all = f.ors.filter((x) => x.officerId === col.id && !x.bnLine && +x.serial > 0);
     const lo = f.reports.flatMap((r) => (r.remittances || []).filter((m) => m.collectorId === col.id && m.from).map((m) => ({ ...m, lo: loName(r) })));
     const who = col.id === o.id ? '' : `${col.name}: `;
     add(`cbsum|${col.id}`, `${who}collections verified at the summary level, by OR range from the cashbooks; the RCDs / SCDs and the ORs were not examined individually.`);
@@ -595,7 +598,7 @@ function cashbookFindings(f, o, exam, from, to) {
     const covered = new Set();
     lo.filter((m) => inS(m.date)).forEach((m) => {
       const a = +m.from, z = +(m.to || m.from);
-      const inR = mine.filter((x) => +x.serial >= a && +x.serialTo <= z); inR.forEach((x) => covered.add(x.id));
+      const inR = all.filter((x) => +x.serial >= a && +(x.serialTo || x.serial) <= z); inR.forEach((x) => covered.add(x.id));
       const sumC = r2(inR.reduce((n, x) => n + amt(x), 0));
       if (!inR.length) add(`cbnolo|${col.id}|${m.date}|${a}`, `${who}${a}–${z} received by ${m.lo} on ${fmtDate(m.date)} (₱${money(m.amount)}) is not in the collector's cashbook.`);
       else if (Math.abs(sumC - (+m.amount || 0)) > 0.004) add(`cbdiff|${col.id}|${m.date}|${a}`, `${who}${a}–${z}: ₱${money(sumC)} in the collector's cashbook, ₱${money(m.amount)} received by ${m.lo} on ${fmtDate(m.date)}.`);
@@ -613,7 +616,7 @@ function cashbookFindings(f, o, exam, from, to) {
   one(o, r2(colBeg));
   // Cashbook only: each deposit / remittance against the collections of its OR series; gaps and overlaps between the series.
   if (exam.records === 'cashbook') {
-    if (!f.ors.some((x) => x.officerId === o.id && x.range)) add(`cbsum|${o.id}`, 'collections verified at the summary level from the cashbook; the RCDs / SCDs and the ORs were not examined individually.');
+    if (!f.ors.some((x) => x.officerId === o.id && x.range && !x.bnLine)) add(`cbsum|${o.id}`, 'collections verified at the summary level from the cashbook; the RCDs / SCDs and the ORs were not examined individually.');
     const deps = f.reports.filter((r) => r.officerId === o.id).flatMap((r) => (r.deposits || []).filter((d) => d.from && inS(d.date))).sort((a, b) => +a.from - +b.from);
     const mx = (x) => (x.range ? +x.serialTo : +x.serial);
     // Remittances received with their series: typed in this officer's records, or typed by the collectors (remitted to this officer).
