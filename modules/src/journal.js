@@ -86,7 +86,12 @@ export async function listAdvances(all = false) {
   const jrCa = jr.filter((c) => isCa(c) && (all || c.aoId));
   const jrKeys = new Set(jrCa.map((c) => key(c.lguId, c.checkNo)));
   const typedKeys = new Set(typed.filter((r) => !r.deleted).map((r) => key(r.data.lguId, r.data.checkNo)));
-  const out = typed.map((r) => (jrKeys.has(key(r.data.lguId, r.data.checkNo)) ? { ...r, data: { ...r.data, inJournal: true } } : r));
+  // One check: a check typed in Cash Advances that is also in the journal (put there from Cash Advances, or typed in the RCI /
+  // CkDJ) keeps its id (its liquidations point at it), with the journal's date, amount and bank account.
+  const jrBy = new Map(jrCa.map((c) => [key(c.lguId, c.checkNo), c]));
+  const out = typed.map((r) => { const c = !r.data.beg && jrBy.get(key(r.data.lguId, r.data.checkNo));
+    return c ? { ...r, data: { ...r.data, inJournal: true, jrId: c.id, date: c.date || r.data.date, amount: caGrossOf(c) || r.data.amount, acctId: c.acctId || r.data.acctId, particulars: r.data.particulars || c.particulars || '' } }
+      : jrKeys.has(key(r.data.lguId, r.data.checkNo)) ? { ...r, data: { ...r.data, inJournal: true } } : r; });
   jrCa.filter((c) => !typedKeys.has(key(c.lguId, c.checkNo))).forEach((c) => out.push({ id: `ckdj|${c.id}`,
     data: { lguId: c.lguId, officerId: c.aoId, person: c.payee || '', date: c.date, checkNo: c.checkNo, particulars: c.particulars || c.payee || '', amount: caGrossOf(c), fromJournal: c.id, acctId: c.acctId } }));
   return out;

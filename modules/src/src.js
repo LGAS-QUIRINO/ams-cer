@@ -15,7 +15,6 @@ import { liqView } from './liq.js';
 import { unliqView } from './unliq.js';
 import { taxRemView } from './taxrem.js';
 import { focusAfter } from './focus.js';
-import { caAcct } from '../cer/funds.js';
 import { loadCoa, loadJournal, matchAo, CA_CODES, grossOf, taxOf, checkAmountOf, isCa, isTaxable, chkNo, hasEntry, tallies, hasAmount, creditsOf, netOf } from './journal.js';
 
 const r2 = (n) => Math.round((+n || 0) * 100) / 100;
@@ -47,7 +46,7 @@ export async function render(ctx) {
 async function journalView(ctx) {
   const { refs, q } = ctx;
   const enc = canEncode(refs);
-  const [settings0, jr, officers0, books0, coa, cadv0] = await Promise.all([store.list('cer_settings'), loadJournal(), store.list('cer_officers'), store.list('cer_booklets'), loadCoa(), store.list('cer_cashadv')]);
+  const [settings0, jr, officers0, books0, coa] = await Promise.all([store.list('cer_settings'), loadJournal(), store.list('cer_officers'), store.list('cer_booklets'), loadCoa()]);
   const settings = Object.fromEntries(settings0.map((s) => [s.id, s.data]));
   // Offices sorted by municipality: the province, then each municipality followed by its barangays.
   const munOf = (l) => (l.data.kind === 'barangay' ? refs.lgu[l.data.parentId] : l.data.kind === 'municipality' ? l : null);
@@ -108,24 +107,13 @@ async function journalView(ctx) {
   } else if (tab === 'rci') {
     // Step 1 (or after the CkDJ): the check as issued; its amount is the check amount.
     const form = enc ? rciHtml(ED.d, !!ED.id, m) : '';
-    // Cash advance checks typed in Cash Examination › Cash Advances (not in this journal): shown here with the checks of their
-    // bank account (chosen there, or from the check No.), counted in the total; changed in Cash Advances.
-    const actx = { accounts, booklets: chkBooks, jr };
-    const inJr = new Set(jr.filter((c) => c.lguId === lgu.id).map((c) => chkNo(c.checkNo)).filter(Boolean));
-    const caM = cadv0.filter((r) => !r.deleted).map(flat).filter((a) => a.lguId === lgu.id && !a.beg && String(a.date || '').startsWith(m) && !inJr.has(chkNo(a.checkNo)));
-    const caHere = caM.filter((a) => caAcct(a, actx)?.id === acct.id), caNone = caM.filter((a) => !caAcct(a, actx));
-    const offName = (id) => officers0.find((x) => x.id === id)?.data.name || '';
-    const caTot = r2(caHere.reduce((n, a) => n + (+a.amount || 0), 0));
-    const rows = [...list.map((c) => ({ c })), ...caHere.map((a) => ({ a }))].sort((x, y) => String((x.c || x.a).date).localeCompare(String((y.c || y.a).date)) || chkNo((x.c || x.a).checkNo) - chkNo((y.c || y.a).checkNo));
-    const caRow = (a) => `<tr><td>${esc(fmtDate(a.date))}</td><td>${esc(a.checkNo)}</td><td></td><td>${esc(offName(a.officerId))}</td><td>Cash advance${a.particulars ? ` · ${esc(a.particulars)}` : ''} <span class="pill sd-ca af-noprint">Cash Advances</span></td><td class="r">${money(a.amount)}</td>${enc ? '<td class="af-noprint"><a class="btn sm" href="#/cer/advances" title="Changed in Cash Examination › Cash Advances">Open</a></td>' : ''}</tr>`;
-    inner = `${form}<div class="panel sd-pan"><div class="cd-orhead"><h3 class="cer-h3">Report of Checks Issued · ${esc(monthLabel(m))}</h3><span class="pill">${list.length + caHere.length}</span>
+    inner = `${form}<div class="panel sd-pan"><div class="cd-orhead"><h3 class="cer-h3">Report of Checks Issued · ${esc(monthLabel(m))}</h3><span class="pill">${list.length}</span>
         ${enc ? '<a href="#" class="cd-link" id="sd-rtpl">RCI Template</a><button class="btn sm" type="button" id="sd-imp">Import from Excel</button>' : ''}${outButtons('rc')}</div>
       <div id="cer-print" class="rp-doc"><div class="rp-page"><h2 class="rp-title">REPORT OF CHECKS ISSUED</h2>
         <p class="c"><b>${esc(agencyName(refs, lgu))}</b><br>${esc(acctLabel(acct))}<br>${esc(monthLabel(m))}</p>
         <table class="rp-t"><thead><tr><th>Date</th><th>Check No.</th><th>DV / Payroll No.</th><th>Payee</th><th>Nature of Payment</th><th class="r">Amount</th>${enc ? '<th class="af-noprint"></th>' : ''}</tr></thead>
-        <tbody>${rows.length ? rows.map(({ c, a }) => a ? caRow(a) : `<tr class="${c.id === ED.id ? 'cd-on' : ''}"><td>${esc(fmtDate(c.date))}</td><td>${esc(c.checkNo)}</td><td>${c.cancelled ? '' : esc(c.ref || '')}</td>${c.cancelled ? '<td colspan="2">Cancelled</td><td class="r">–</td>' : `<td>${esc(c.payee || '')}</td><td>${esc(c.particulars || '')}</td><td class="r">${money(checkAmountOf(c))}</td>`}${enc ? `<td class="af-noprint"><button class="btn sm" type="button" data-rciedit="${esc(c.id)}">Edit</button></td>` : ''}</tr>`).join('') : `<tr><td colspan="${enc ? 7 : 6}" class="c">No check issued this month.</td></tr>`}
-        <tr class="tot"><td colspan="5">Total</td><td class="r">${money(r2(totals.a + caTot))}</td>${enc ? '<td class="af-noprint"></td>' : ''}</tr></tbody></table></div></div>
-      ${caNone.length ? `<p class="af-note">${caNone.length} cash advance check${caNone.length === 1 ? '' : 's'} of ${esc(monthLabel(m))} ha${caNone.length === 1 ? 's' : 've'} no bank account (${caNone.map((a) => esc(a.checkNo)).join(', ')}): set it in Cash Examination › Cash Advances (Bank account), and ${caNone.length === 1 ? 'it shows' : 'they show'} with that account's checks.</p>` : ''}</div>`;
+        <tbody>${list.length ? list.map((c) => `<tr class="${c.id === ED.id ? 'cd-on' : ''}"><td>${esc(fmtDate(c.date))}</td><td>${esc(c.checkNo)}</td><td>${c.cancelled ? '' : esc(c.ref || '')}</td>${c.cancelled ? '<td colspan="2">Cancelled</td><td class="r">–</td>' : `<td>${esc(c.payee || '')}</td><td>${esc(c.particulars || '')}</td><td class="r">${money(checkAmountOf(c))}</td>`}${enc ? `<td class="af-noprint"><button class="btn sm" type="button" data-rciedit="${esc(c.id)}">Edit</button></td>` : ''}</tr>`).join('') : `<tr><td colspan="${enc ? 7 : 6}" class="c">No check issued this month.</td></tr>`}
+        <tr class="tot"><td colspan="5">Total</td><td class="r">${money(totals.a)}</td>${enc ? '<td class="af-noprint"></td>' : ''}</tr></tbody></table></div></div></div>`;
   } else if (tab === 'ckdj') {
     // Step 2 (or first): the entry of each check — accounts, gross amounts, tax.
     const form = enc ? entryHtml(ED.d, officers, !!ED.id, m) : '';
