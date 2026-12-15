@@ -605,6 +605,8 @@ table.cd-sumtbl{min-width:0; width:100%}
 
 /* Cash Advances: tabs like Collections & Deposits, figures in one line */
 .ca-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ca-funds{display:flex; flex-wrap:wrap; gap:6px; padding:0 4px 10px}
+.ca-funds .ca-nofund:not(.primary){border-color:#f3c98b; color:#9a5b00}
 .ca-figs{display:flex; flex-wrap:wrap; gap:6px 26px; align-items:baseline; padding:2px 4px 12px; font-size:13px; color:var(--muted,#5b6b84)}
 .ca-figs span{display:inline-flex; align-items:baseline; gap:6px; white-space:nowrap}
 .ca-figs b{font-size:15px; color:var(--ink)}

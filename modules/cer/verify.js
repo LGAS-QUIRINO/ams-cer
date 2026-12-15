@@ -19,7 +19,7 @@ import { bankFindings } from './banks.js';
 import { loadForms, orIn, cutoffFindings, checkUsage, exportXlsx, FORM_SHORT } from './forms.js';
 import { figuresOf, fundsOf, kindOfForm, repName, tagSameDay, partOk, ctcBegShare, ctcAlloc, depPart, depsBeforeOrs, orInScope } from './collections.js';
 import { booksOf, compute } from './count.js';
-import { afterLast, prevSys } from './funds.js';
+import { afterLast, prevSys, accountsOf, caFund, restFund, begByFund, fundOrder } from './funds.js';
 import { rcdGroups } from '../src/rcd.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -68,14 +68,16 @@ async function saveEnding(refs, exam, st, lgu, f, countDate) {
 // Annex C by fund: a collections column whose entries are of two or more funds, split per fund (the Audit Setup beginning goes
 // to the General Fund): [{ fund, pd, pc (before the last cash exam), start, lines[{ m, d, c, b }], d, c, bal }], else null.
 export function fundSplit(A, key) {
-  const mv = A.moves[key]; if (!mv || key === 'ca') return null;
-  const gf = mv.gf || '', fu0 = (x) => x.fund || gf;
-  const funds = [...new Set(mv.list.map(fu0))].filter(Boolean);
+  const mv = A.moves[key]; if (!mv) return null;
+  // Cash advances: each fund's beginning from its checks (the rest in the fund of the beginning balance).
+  const cf = key === 'ca' ? A.moves.caFunds : null;
+  const gf = cf ? '' : mv.gf || '', fu0 = (x) => x.fund || gf;
+  const funds = [...new Set([...mv.list.map(fu0), ...(cf ? [...cf.beg].filter(([, v]) => Math.abs(v) > 0.004).map(([k]) => k) : [])])].filter(Boolean);
   if (funds.length < 2) return null;
-  const order = [...funds.filter((x) => x === gf), ...funds.filter((x) => x !== gf)];
+  const order = cf ? funds.sort(cf.order) : [...funds.filter((x) => x === gf), ...funds.filter((x) => x !== gf)];
   const inS = (y) => !A.from || y.date >= A.from, sm = (ls, k) => r2(ls.reduce((n, y) => n + (y[k] || 0), 0));
   return order.map((fund) => {
-    const ls = mv.list.filter((y) => fu0(y) === fund), pre = ls.filter((y) => !inS(y)), beg0 = fund === gf ? mv.beg : 0;
+    const ls = mv.list.filter((y) => fu0(y) === fund), pre = ls.filter((y) => !inS(y)), beg0 = cf ? (cf.beg.get(fund) || 0) : fund === gf ? mv.beg : 0;
     const pd = sm(pre, 'debit'), pc = sm(pre, 'credit'), start = r2(beg0 + pd - pc);
     let run = start;
     const lines = [...new Set(ls.filter(inS).map((y) => y.date.slice(0, 7)))].sort().map((m) => { const x = ls.filter((y) => inS(y) && y.date.startsWith(m)), d = sm(x, 'debit'), c = sm(x, 'credit'); run = r2(run + d - c); return { m, d, c, b: run }; });
@@ -150,8 +152,13 @@ export function accountability(refs, f, audit, exam, advs, liqs, counts) {
     let beg = 0;
     if (b.key === 'ca') {
       beg = BEG_CA.reduce((n, k) => n + (+(bal[k]?.amount) || 0), 0);
-      advs.filter((a) => a.officerId === o.id && !a.beg && caIn(a.date)).forEach((a) => m.push({ date: a.date, debit: +a.amount || 0, credit: 0 }));
-      liqs.filter((l) => l.officerId === o.id && liqIn(l)).forEach((l) => m.push({ date: l.date, debit: 0, credit: +l.amount || 0 }));
+      // Each movement with its fund (the check's: chosen, or from the check No.; a liquidation: its check's; not identified, or
+      // against the beginning: the fund of the beginning balance), for Annex D per fund.
+      const fx = { booklets: f.booklets || [], accounts: accountsOf(f.settings, audit.lguId), jr: f.ckdj || [] };
+      const mineA = advs.filter((a) => a.officerId === o.id);
+      advs.filter((a) => a.officerId === o.id && !a.beg && caIn(a.date)).forEach((a) => m.push({ date: a.date, debit: +a.amount || 0, credit: 0, fund: caFund(a, fx) }));
+      liqs.filter((l) => l.officerId === o.id && liqIn(l)).forEach((l) => { const a = mineA.find((x) => x.id === l.advanceId); m.push({ date: l.date, debit: 0, credit: +l.amount || 0, fund: a ? caFund(a, fx) : restFund(exam, fx) }); });
+      moves.caFunds = { beg: begByFund(exam, advs, fx, r2(beg), liqs), order: fundOrder(fx) };
     } else {
       const kind = b.kind, part = b.part || '', bs = ctcBegShare(bal);
       // Beginning: the collection balances in Audit Setup of the forms that go to this report type (LGU: CTC apart from AF 51).

@@ -367,7 +367,7 @@ function soa(c, which) {
   const all = multi ? { beg: r2(cols.reduce((n, x) => n + A.moves[x.key].beg + pre[x.key].d - pre[x.key].cr, 0)), d: r2(cols.reduce((n, x) => n + pre[x.key].d, 0)), cr: r2(cols.reduce((n, x) => n + pre[x.key].cr, 0)) } : null;
   // Two or more funds in one column (e.g. General Fund, Trust Fund, PHIC): one continuous table, each fund with its own beginning,
   // months and balance, then the total of all funds.
-  const fs = which !== 'ca' && cols.length === 1 ? fundSplit(A, cols[0].key) : null;
+  const fs = cols.length === 1 ? fundSplit(A, cols[0].key) : null;   // Annex D too: per fund of the checks
   if (fs) {
     const x = cols[0], mName = (m) => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
     const TD = r2(fs.reduce((n, g) => n + g.d, 0)), TC = r2(fs.reduce((n, g) => n + g.c, 0));

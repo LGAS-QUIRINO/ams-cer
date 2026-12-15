@@ -737,6 +737,35 @@ export async function downloadReport(c, ver) {
   if (!caS) wb.removeWorksheet(ws.id);
   else {
     heads(ws);
+    // Two or more funds (the funds of the checks): one section per fund, each with its beginning, months and balance, then the
+    // total of all funds; rows added past the form's, as in Annex C. One fund: as before.
+    const fsCa = fundSplit(A, 'ca');
+    if (fsCa) {
+      const need = fsCa.reduce((n, g) => n + g.lines.length + 3, 0), X = Math.max(0, need - 37);
+      Object.values(ws._merges || {}).map((m) => ({ ...(m.model || m) })).filter((mm) => mm.top >= 13 && mm.top <= 49).forEach((mm) => ws.unMergeCells(mm.top, mm.left, mm.bottom, mm.right));
+      if (X) ws.spliceRows(50, 0, ...Array.from({ length: X }, () => []));
+      const R = (n) => (n >= 50 ? n + X : n), heads2 = [], strong = [];
+      let rr = 13;
+      const put = (lbl, d, c2, b) => { set(ws, `B${rr}`, lbl); set(ws, `C${rr}`, null); set(ws, `D${rr}`, d); set(ws, `E${rr}`, c2); set(ws, `F${rr}`, b); rr++; };
+      fsCa.forEach((g) => {
+        heads2.push(rr); put(g.fund.toUpperCase(), null, null, null);
+        put(`Balance, ${fmtDate(A.from)}`, g.pd || null, g.pc || null, g.start);
+        g.lines.forEach((l) => put(mLabel(l.m), l.d, l.c, l.b));
+        strong.push(rr); put(`Balance, ${fmtDate(A.to)}`, g.d, g.c, g.bal);
+      });
+      const end = rr; hideRows(ws, rr, 49 + X);
+      const T = R(50); set(ws, `B${T}`, `TOTAL, ALL FUNDS, ${fmtDate(A.to)}`); set(ws, `C${T}`, null); set(ws, `D${T}`, caS.debit); set(ws, `E${T}`, caS.credit); set(ws, `F${T}`, caS.balance);
+      const thin = { style: 'thin', color: { argb: 'FF555555' } }, box = { top: thin, left: thin, bottom: thin, right: thin };
+      [...Array(end - 13).keys()].map((k) => 13 + k).concat([T]).forEach((r) => {
+        const head = heads2.includes(r), bold = head || strong.includes(r) || r === T, fill = head || r === T ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } } : null;
+        ws.getRow(r).height = 16; ws.getRow(r).hidden = false;
+        ['B', 'C', 'D', 'E', 'F'].forEach((k) => { const num = k >= 'D';
+          ws.getCell(`${k}${r}`).style = { font: { name: 'Arial', size: 10, bold }, border: { ...box }, ...(fill ? { fill: { ...fill } } : {}), ...(num ? { numFmt: '#,##0.00;(#,##0.00);0.00' } : {}), alignment: { horizontal: num ? 'right' : 'left', vertical: 'middle' } }; });
+        if (head) ws.mergeCells(`B${r}:F${r}`); else ws.mergeCells(`B${r}:C${r}`);
+      });
+      set(ws, `B${R(56)}`, prep.name); set(ws, `B${R(57)}`, prep.pos); set(ws, `B${R(58)}`, prep.des); set(ws, `E${R(56)}`, rev.name); set(ws, `E${R(57)}`, rev.pos); set(ws, `E${R(58)}`, rev.des);
+      ws.pageSetup.printArea = `B1:F${R(58)}`; if (X > 20) { ws.pageSetup.fitToPage = true; ws.pageSetup.fitToWidth = 1; ws.pageSetup.fitToHeight = 0; }
+    } else {
     const p0 = preOf('ca'); let run = r2(caS.beg + p0.d - p0.c);
     set(ws, 'C13', fmtDate(A.from)); if (p0.d) set(ws, 'D13', p0.d); if (p0.c) set(ws, 'E13', p0.c); set(ws, 'F13', run);
     let rr = 14;
@@ -744,6 +773,7 @@ export async function downloadReport(c, ver) {
     hideRows(ws, rr, 49);
     set(ws, 'C50', fmtDate(A.to)); set(ws, 'D50', caS.debit); set(ws, 'E50', caS.credit); set(ws, 'F50', caS.balance);
     set(ws, 'B56', prep.name); set(ws, 'B57', prep.pos); set(ws, 'B58', prep.des); set(ws, 'E56', rev.name); set(ws, 'E57', rev.pos); set(ws, 'E58', rev.des);
+    }
   }
   // Annex E, F, G
   [['E', 'RSA_AF51', 33], ['F', 'RSA_CTC', 34], ['G', 'RSA_CA', 34]].forEach(([which, name, sig]) => {

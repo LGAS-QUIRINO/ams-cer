@@ -14,7 +14,7 @@ import { store, newId } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { hasRole, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num } from './cer.js';
 import { exportXlsx, loadXlsx, excelDate } from './forms.js';
-import { prevSys, afterLast, carriedOpen, caAcct } from './funds.js';
+import { prevSys, afterLast, carriedOpen, caAcct, caFund, restFund, fundOrder } from './funds.js';
 import { emitChange } from '../../js/store.js';
 
 const canEncode = (refs) => hasRole(refs, 'staff', 'member', 'atl', 'sa', 'admin');
@@ -109,7 +109,20 @@ export async function advancesView(ctx) {
     return `<div class="cd-tabs ca-tabs" role="tablist">${list.map(([k, t, sub], i) => `<button type="button" role="tab" class="cd-tab ${k === on ? 'on' : ''}" data-tab="${k}" aria-selected="${k === on}" aria-controls="cd-pane-${k}"><span class="cd-num">${i + 1}</span><span class="cd-tabt"><b>${t}</b><span class="cd-sub">${sub}</span></span></button>`).join('')}</div></div>
       ${list.map(([k, , , inner]) => `<section class="panel cd-pane" id="cd-pane-${k}" role="tabpanel" ${k === on ? '' : 'hidden'}><div class="cd-body">${inner}</div></section>`).join('')}`; };
   const advLabel = (a) => (a.rest ? `Beginning balance (not itemized) · ₱${money(a.bal)} left` : `${a.checkNo}${a.beg ? ' (Beginning)' : ''} · ${a.particulars || fmtDate(a.date)} · ₱${money(a.bal)} left`);
-  const sorted = list.slice().reverse();   // latest first in the table
+  // By fund, like Collections: the fund of each check (chosen, or from the check No.); the beginning not itemized: the fund of
+  // the beginning balance. A fund chosen: its checks, the liquidations of those checks, its figures.
+  const fundOfRow = (a) => (a.rest ? restFund(exam, actx) : caFund(a, actx));
+  const fundNames = [...new Set(list.map(fundOfRow))].sort(fundOrder(actx));
+  const fd = fundNames.length > 1 && fundNames.includes(q.get('fd')) ? q.get('fd') : '';
+  const inFd = (a) => !fd || fundOfRow(a) === fd;
+  const shown = list.filter(inFd);
+  const fB = fd ? r2(shown.filter((a) => a.beg).reduce((n, a) => n + (+a.amount || 0), 0)) : beg;
+  const fC = fd ? r2(shown.filter((a) => !a.beg).reduce((n, a) => n + (+a.amount || 0), 0)) : totCa;
+  const fL = fd ? r2(shown.reduce((n, a) => n + a.liq, 0)) : totLq;
+  const fU = fd ? r2(shown.reduce((n, a) => n + a.bal, 0)) : unliq;
+  const fundChips = fundNames.length > 1 ? `<div class="ca-funds">${[['', 'All funds', list.length], ...fundNames.map((n) => [n, n, list.filter((a) => fundOfRow(a) === n).length])]
+    .map(([k, t, n]) => `<button type="button" class="btn sm${k === fd ? ' primary' : ''}${k === 'Fund not identified' ? ' ca-nofund' : ''}" data-fd="${esc(k)}">${esc(t)} <span class="dim">(${n})</span></button>`).join(' ')}</div>` : '';
+  const sorted = shown.slice().reverse();   // latest first in the table
 
   const caBody = `${enc ? `<div class="cd-entry ca-entry">
         <div class="field"><label for="ca-date">Date</label><input class="input" type="date" id="ca-date" value="${esc(LAST.caDate)}"></div>
@@ -122,13 +135,15 @@ export async function advancesView(ctx) {
     ${list.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Check No.</th><th scope="col">Particulars</th><th scope="col">Bank account · Fund</th><th scope="col" class="r">Amount (₱)</th><th scope="col" class="r">Liquidated (₱)</th><th scope="col" class="r">Balance (₱)</th><th scope="col">Status</th><th scope="col" class="r"></th></tr></thead>
       <tbody>${sorted.map((a) => `<tr${a.beg ? ' class="cd-begrow"' : ''}><td>${esc(fmtDate(a.date))}</td><td class="mono">${a.rest ? '<span class="dim">—</span>' : `<b>${esc(a.checkNo)}</b>${a.beg ? ' <span class="pill blue ca-begtag">Beginning</span>' : ''}${a.fromJournal ? ' <span class="pill sd-ca">Journal</span>' : a.inJournal ? ' <span class="pill p-part" title="Also in the Check Disbursements Journal: delete this one to use the journal">Also in the journal</span>' : ''}`}</td><td>${esc(a.particulars || '')}</td><td>${acctCell(a)}</td><td class="r">${money(a.amount)}</td><td class="r">${money(a.liq)}</td><td class="r"><b>${money(a.bal)}</b></td>
         <td><span class="pill ${a.st[0]}">${a.st[1]}</span></td><td class="r">${a.beg && !a.rest ? `<a class="btn sm" href="#/cer/setup?a=${esc(audit.id)}&o=${esc(exam.id)}" title="Beginning checks are edited in Audit Setup, Beginning Balances">Setup</a>` : a.fromJournal ? `<a class="btn sm" href="#/src?l=${esc(a.lguId)}" title="Edited in Source Documents, Check Disbursements Journal">Journal</a>` : enc && !a.beg ? `<button class="btn sm" type="button" data-eca="${esc(a.id)}" aria-label="Edit check ${esc(a.checkNo)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody>
-      <tfoot><tr class="cd-foot"><td colspan="4">Total</td><td class="r">${money(r2(beg + totCa))}</td><td class="r">${money(r2(list.reduce((n, a) => n + a.liq, 0)))}</td><td class="r">${money(r2(list.reduce((n, a) => n + a.bal, 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
+      <tfoot><tr class="cd-foot"><td colspan="4">Total${fd ? `, ${esc(fd)}` : ''}</td><td class="r">${money(r2(fB + fC))}</td><td class="r">${money(r2(shown.reduce((n, a) => n + a.liq, 0)))}</td><td class="r">${money(r2(shown.reduce((n, a) => n + a.bal, 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
       : `<div class="empty"><b>No cash advance encoded for this officer yet.</b>${enc ? 'Enter each check issued to the officer as a cash advance.' : ''}</div>`}
     ${noFn ? '<p class="af-note">This officer has no Disbursing, Special Disbursing or Petty Cash Custodian function ticked in Audit Setup.</p>' : ''}`;
 
   // Chronological: by date, then by LR No. / OR No. within the same date.
   const lqOrder = (a, b) => String(a.date).localeCompare(String(b.date)) || String(a.ref || '').localeCompare(String(b.ref || ''), undefined, { numeric: true });
-  const lqRows = liqs.slice().sort(lqOrder);
+  const lqIn = (l) => { if (!fd) return true; const a = list.find((x) => x.id === l.advanceId); if (a) return inFd(a);
+    return split.some((x) => x.srcId === l.id && list.some((y) => y.id === x.advanceId && inFd(y))); };
+  const lqRows = liqs.filter(lqIn).sort(lqOrder);
   // A liquidation with no check identified: where first in, first out put it (pointing at it shows the amounts).
   const fifoCell = (l) => {
     const ps = split.filter((x) => x.srcId === l.id);
@@ -152,15 +167,16 @@ export async function advancesView(ctx) {
       : '<div class="empty"><b>No liquidation encoded yet.</b></div>'}
     ${begChecks.length ? '<p class="af-note">Checks tagged Beginning were unliquidated as of the last cash exam; their amount is what was still unliquidated then. They are entered in Audit Setup, Beginning Balances.</p>' : ''}<p class="af-note">For Check No. starts on the oldest open cash advance; pick another when the LR names it. A liquidation larger than what is left on its check is flagged. A refund of an excess cash advance: choose Refund and type its OR No.</p>`;
 
-  const openTxt = `${openChecks} open${list.some((a) => a.beg && a.bal > 0.004) ? ' + beginning' : ''}`;
-  const figs = `<div class="ca-figs"><span>Beginning <b>₱ ${money(beg)}</b><small>as of ${esc(fmtDate(exam.lastExamDate)) || 'the last cash exam'}${begChecks.length ? ` · ${begChecks.length} check${begChecks.length === 1 ? '' : 's'}${rest > 0.004 ? ` + ₱${money(rest)} not itemized` : ''}` : ''}</small></span>
-      <span>Cash Advances <b>₱ ${money(totCa)}</b></span><span>Liquidations <b class="ok">₱ ${money(totLq)}</b></span><span class="ca-unliq">Unliquidated <b>₱ ${money(unliq)}</b><small>${openTxt}</small></span></div>`;
+  const openTxt = `${shown.filter((a) => !a.beg && a.bal > 0.004).length} open${shown.some((a) => a.beg && a.bal > 0.004) ? ' + beginning' : ''}`;
+  const figs = `${fundChips}<div class="ca-figs"><span>${fd ? `${esc(fd)} · ` : ''}Beginning <b>₱ ${money(fB)}</b><small>as of ${esc(fmtDate(exam.lastExamDate)) || 'the last cash exam'}${begChecks.length ? ` · ${begChecks.length} check${begChecks.length === 1 ? '' : 's'}${rest > 0.004 ? ` + ₱${money(rest)} not itemized` : ''}` : ''}</small></span>
+      <span>Cash Advances <b>₱ ${money(fC)}</b></span><span>Liquidations <b class="ok">₱ ${money(fL)}</b></span><span class="ca-unliq">Unliquidated <b>₱ ${money(fU)}</b><small>${openTxt}</small></span></div>`;
   const body = `${hello}${top(true)}${figs}
-    ${tabs([['ca', 'Cash Advance', `${advs.length} check${advs.length === 1 ? '' : 's'} · ₱ ${money(totCa)}`, caBody], ['lq', 'Liquidation', `${liqs.length} entr${liqs.length === 1 ? 'y' : 'ies'} · ₱ ${money(totLq)}`, lqBody]])}
+    ${tabs([['ca', 'Cash Advance', `${shown.filter((a) => !a.beg).length} check${shown.filter((a) => !a.beg).length === 1 ? '' : 's'} · ₱ ${money(fC)}`, caBody], ['lq', 'Liquidation', `${lqRows.length} entr${lqRows.length === 1 ? 'y' : 'ies'} · ₱ ${money(r2(lqRows.reduce((n, l) => n + (+l.amount || 0), 0)))}`, lqBody]])}
     <div class="btn-row cd-actions"><button class="btn" type="button" id="ca-xls">Export to Excel</button></div>`;
 
   return { crumb, body, wire: () => {
     wireTop();
+    $$('[data-fd]').forEach((b) => { b.onclick = () => go({ fd: b.dataset.fd }); });
     $$('.cd-tab').forEach((t) => { t.onclick = () => {
       Object.keys(OPEN).forEach((k) => { OPEN[k] = k === t.dataset.tab; });
       $$('.cd-tab').forEach((x) => { const on = x === t; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); $('#cd-pane-' + x.dataset.tab).hidden = !on; });
