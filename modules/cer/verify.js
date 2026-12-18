@@ -19,7 +19,7 @@ import { bankFindings } from './banks.js';
 import { loadForms, orIn, cutoffFindings, checkUsage, exportXlsx, FORM_SHORT } from './forms.js';
 import { figuresOf, fundsOf, kindOfForm, repName, tagSameDay, partOk, ctcBegShare, ctcAlloc, depPart, depsBeforeOrs, orInScope } from './collections.js';
 import { booksOf, compute } from './count.js';
-import { afterLast, prevSys, accountsOf, caFund, restFund, begByFund, fundOrder, hasPcf, caKind, liqKind, BEG_OF, isAdvKey } from './funds.js';
+import { afterLast, prevSys, accountsOf, caFund, restFund, begByFund, fundOrder, hasPcf, caKind, liqKind, BEG_OF, isAdvKey, asFifo } from './funds.js';
 import { rcdGroups } from '../src/rcd.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -327,15 +327,24 @@ export async function verifyView(ctx) {
   const mineAdv = advs.filter((a) => a.officerId === o.id && (!a.beg || a.begExamId === exam.id));
   // Liquidations with no check identified: first in, first out (the beginning not itemized first, then by check date).
   // Disbursing and Petty Cash Custodian: each kind its own first in, first out (a replenishment never goes to a cash advance).
-  const SL = [];
+  const SL = [], PCF = { left: 0, oldest: null };
   (hasPcf(exam) ? ['ca', 'pcf'] : ['']).forEach((kd) => {
     const advK = mineAdv.filter((a) => !kd || caKind(a) === kd);
     const begRest = r2((kd ? BEG_OF[kd] : BEG_CA).reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0) - advK.filter((a) => a.beg).reduce((n, a) => n + (+a.amount || 0), 0));
-    SL.push(...fifoSplit(liqs.filter((x) => x.officerId === o.id && (x.date <= to || x.countAnyway) && (!kd || liqKind(x, mineAdv) === kd)), [...(begRest > 0.004 ? [{ id: '__beg' + kd, rest: true, date: exam.lastExamDate || '', amount: begRest }] : []), ...advK]));
+    const rows = [...(begRest > 0.004 ? [{ id: '__beg' + kd, rest: true, date: exam.lastExamDate || '', amount: begRest }] : []), ...advK];
+    const part = fifoSplit(liqs.filter((x) => x.officerId === o.id && (x.date <= to || x.countAnyway) && (!kd || liqKind(x, mineAdv) === kd)).map((x) => (kd === 'pcf' ? asFifo(x) : x)), rows);
+    SL.push(...part);
+    // Petty Cash Fund: one finding for the whole fund (its replenishments go first in, first out, not to a check).
+    if (kd === 'pcf') rows.filter((a) => !a.date || a.date <= to).sort((x, y) => (y.rest ? 1 : 0) - (x.rest ? 1 : 0) || String(x.date).localeCompare(String(y.date))).forEach((a) => { const left = r2((+a.amount || 0) - part.filter((x) => x.advanceId === a.id).reduce((n, x) => n + (+x.amount || 0), 0));
+      if (left > 0.004) { PCF.left = r2(PCF.left + left); if (!PCF.oldest) PCF.oldest = a; } });
   });
+  if (PCF.left > 0.004) { const a = PCF.oldest;
+    add('pcf|open', 'Cash Advances', `Petty Cash Fund: ₱${money(PCF.left)} not yet liquidated as of the count (first in, first out; oldest ${a.rest ? 'the beginning balance' : `Check No. ${a.checkNo}, ${fmtDate(a.date)}`}).`, '#/cer/advances?kd=pcf',
+      'ca', [esc(a.rest ? 'Petty Cash Fund' : `Petty Cash Fund (oldest ${a.checkNo})`), esc(fmtDate(a.date)), 'Petty Cash Fund, first in, first out', money(PCF.left), money(PCF.left), `<span class="pill p-flag">${Math.max(0, days(a.date || to, to))}</span>`], PCF.left); }
   mineAdv.forEach((a) => {
     const mine = SL.filter((x) => x.advanceId === a.id), ff = mine.some((x) => x.fifo) ? ' (first in, first out, not yet matched)' : '';
     const l = r2(mine.reduce((n, x) => n + (+x.amount || 0), 0)); const left = r2((+a.amount || 0) - l);
+    if (hasPcf(exam) && caKind(a) === 'pcf') return;   // the Petty Cash Fund: one finding above
     if (a.date <= to && left > 0.004) add(`ca|${a.id}`, 'Cash Advances', `${hasPcf(exam) && caKind(a) === 'pcf' ? 'Petty Cash Fund: ' : ''}Check No. ${a.checkNo} (₱${money(a.amount)}${a.particulars ? ', ' + a.particulars : ''}) has ₱${money(left)} unliquidated at the count${ff}.`, '#/cer/advances',
       'ca', [esc(a.checkNo || '—'), esc(fmtDate(a.date)), esc(a.particulars || ''), money(a.amount), money(left), `<span class="pill p-flag">${Math.max(0, days(a.date, to))}</span>`], left);
     if (left < -0.004) add(`caover|${a.id}`, 'Cash Advances', `Check No. ${a.checkNo} is over-liquidated by ₱${money(-left)}${ff}.`, '#/cer/advances', 'caover', [esc(a.checkNo || '—'), esc(fmtDate(a.date)), money(a.amount), money(-left)], -left);

@@ -9,7 +9,7 @@ import { store } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { by, fmtDate, money, num } from './cer.js';
 import { kindOfForm, depRefText, partOk, ctcBegShare, ctcAlloc, depPart, repName, depsBeforeOrs, partOf, bnLineText, formOfSer } from './collections.js';
-import { accountsOf, caFund, begByFund, restFund, fundOrder, hasPcf, caKind, liqKind } from './funds.js';
+import { accountsOf, caFund, begByFund, restFund, fundOrder, hasPcf, caKind, liqKind, asFifo } from './funds.js';
 import { saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
 import { fundSplit, oneColl, soaForms, c1Name } from './verify.js';
 import { bankReconSets } from './banks.js';
@@ -66,9 +66,9 @@ export function wpLines(c, paper, ver) {
   if (isAdvP) {
     const mine = advs.filter((a) => a.officerId === o.id);
     mine.filter((a) => !a.beg && inScope(a.date) && kOk(a)).forEach((a) => lines.push({ key: `ca|${a.id}`, date: a.date, part: a.particulars || '', no: a.checkNo || '', d: +a.amount || 0, c: 0, ord: 0 }));
-    liqs.filter((l) => l.officerId === o.id && A.liqIn(l) && lOk(l)).forEach((l) => {
+    liqs.filter((l) => l.officerId === o.id && A.liqIn(l) && lOk(l)).map((l) => (paper === 'a2p' ? asFifo(l) : l)).forEach((l) => {
       const a = mine.find((x) => x.id === l.advanceId);
-      const part = [l.type === 'refund' ? (l.deposited ? `Refund deposited, ${/^\s*DS\b/i.test(l.ref || '') ? l.ref : `DS ${l.ref}`}` : `Refund, OR No. ${l.ref}`) : l.ref, l.particulars, a ? `check No. ${a.checkNo}` : l.advanceId === '__beg' ? 'beginning balance' : l.advanceId === '__fifo' ? 'check not identified (first in, first out)' : ''].filter(Boolean).join(' · ');
+      const part = [l.type === 'refund' ? (l.deposited ? `Refund deposited, ${/^\s*DS\b/i.test(l.ref || '') ? l.ref : `DS ${l.ref}`}` : `Refund, OR No. ${l.ref}`) : l.ref, l.particulars, a ? `check No. ${a.checkNo}` : l.advanceId === '__beg' ? 'beginning balance' : l.advanceId === '__fifo' ? (paper === 'a2p' ? 'first in, first out' : 'check not identified (first in, first out)') : ''].filter(Boolean).join(' · ');
       lines.push({ key: `lq|${l.id}`, date: l.date, part, no: '', d: 0, c: +l.amount || 0, ord: 1 });
     });
   } else {

@@ -1,4 +1,4 @@
-import { fifoSplit } from '../src/journal.js';
+import { fifoSplit, FIFO } from '../src/journal.js';
 // CER · the fund of a cash advance: the fund of the checkbook of its check (or of the journal's bank account).
 // Bank accounts: cer_settings banks|<lguId> { list[{ id, bank, accountNo, fund }] }. A checkbook names its fund in fund and/or
 // bankAccount (free text, e.g. "LBP - 5% BDRRM"); it belongs to the account whose No. or fund it names.
@@ -49,7 +49,7 @@ export function carriedOpen(exam, advs, liqs) {
   if (!prevSys(exam) || !exam.lastExamDate) return [];
   const mineL = (liqs || []).filter((l) => !l.officerId || l.officerId === exam.officerId), mineA = advs.filter((a) => a.officerId === exam.officerId);
   // check not identified: first in, first out (a Petty Cash Fund and the cash advances each their own)
-  liqs = hasPcf(exam) ? ['ca', 'pcf'].flatMap((k) => fifoSplit(mineL.filter((l) => liqKind(l, mineA) === k), mineA.filter((a) => caKind(a) === k))) : fifoSplit(mineL, mineA);
+  liqs = hasPcf(exam) ? ['ca', 'pcf'].flatMap((k) => fifoSplit(mineL.filter((l) => liqKind(l, mineA) === k).map((l) => (k === 'pcf' ? asFifo(l) : l)), mineA.filter((a) => caKind(a) === k))) : fifoSplit(mineL, mineA);
   const typed = new Set(advs.filter((a) => a.officerId === exam.officerId && a.beg).map((a) => chkNo(a.checkNo)).filter(Boolean));
   return advs.filter((a) => a.officerId === exam.officerId && !a.beg && a.date && !afterLast(exam, a.date) && !typed.has(chkNo(a.checkNo))).map((a) => {
     const before = (liqs || []).filter((l) => l.advanceId === a.id && l.date && !afterLast(exam, l.date)).reduce((n, l) => n + (+l.amount || 0), 0);
@@ -73,6 +73,8 @@ export const hasPcf = (exam) => { const f = (exam && exam.functions) || []; retu
 export const caKind = (a) => (a.beg && !a.carried ? (a.begKey === 'pcf' ? 'pcf' : 'ca') : a.pcf ? 'pcf' : a.begKey === 'pcf' ? 'pcf' : 'ca');
 export const liqKind = (l, advs) => { const a = advs.find((x) => x.id === l.advanceId); return a ? caKind(a) : l.pcf ? 'pcf' : 'ca'; };
 export const BEG_OF = { ca: ['ca', 'sdo'], pcf: ['pcf'] };
+// The Petty Cash Fund's liquidations (replenishments) are never matched to a check: all first in, first out.
+export const asFifo = (l) => (l.advanceId === FIFO ? { ...l, pcf: true } : { ...l, advanceId: FIFO, pcf: true });
 export const isAdvKey = (k) => k === 'ca' || k === 'pcf';
 // The order of funds: the bank accounts' order, then the rest by name.
 export const fundOrder = (ctx) => (a, b) => { const ia = ctx.accounts.findIndex((x) => x.fund === a), ib = ctx.accounts.findIndex((x) => x.fund === b);

@@ -14,7 +14,7 @@ import { store, newId } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { hasRole, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num } from './cer.js';
 import { exportXlsx, loadXlsx, excelDate } from './forms.js';
-import { prevSys, afterLast, carriedOpen, caAcct, caFund, restFund, fundOrder, hasPcf, caKind, liqKind, BEG_OF } from './funds.js';
+import { prevSys, afterLast, carriedOpen, caAcct, caFund, restFund, fundOrder, hasPcf, caKind, liqKind, BEG_OF, asFifo } from './funds.js';
 import { emitChange } from '../../js/store.js';
 
 const canEncode = (refs) => hasRole(refs, 'staff', 'member', 'atl', 'sa', 'admin');
@@ -44,7 +44,7 @@ function figures(advs, liqs) {
 }
 
 // A liquidation's particulars: as typed (older entries), else "Liquidation of cash advance under Check No. …".
-export const liqText = (l, a) => l.particulars || (l.advanceId === FIFO ? `${l.type === 'refund' ? 'Refund' : 'Liquidation'} of cash advances (check not identified)` : '') || `${l.type === 'refund' ? (l.deposited ? 'Refund (deposited in the bank, no OR)' : 'Refund') : 'Liquidation'} of ${a && !a.rest && a.checkNo ? `cash advance under Check No. ${a.checkNo}` : 'the beginning cash advance'}`;
+export const liqText = (l, a) => l.particulars || (l.advanceId === FIFO ? (l.pcf ? `${l.type === 'refund' ? 'Refund' : 'Liquidation'} of the Petty Cash Fund (first in, first out)` : `${l.type === 'refund' ? 'Refund' : 'Liquidation'} of cash advances (check not identified)`) : '') || `${l.type === 'refund' ? (l.deposited ? 'Refund (deposited in the bank, no OR)' : 'Refund') : 'Liquidation'} of ${a && !a.rest && a.checkNo ? `cash advance under Check No. ${a.checkNo}` : 'the beginning cash advance'}`;
 export async function advancesView(ctx) {
   const { refs, q } = ctx;
   const [audits0, exams0, officers0, advs0, liqs0, set0, books0, jr0] = await Promise.all(['cer_audits', 'cer_exams', 'cer_officers', 'cer_cashadv', 'cer_liquid', 'cer_settings', 'cer_booklets', 'src_ckdj'].map(listT));
@@ -102,7 +102,7 @@ export async function advancesView(ctx) {
   const lOk = (l) => !kd || liqKind(l, allK) === kd;
   const kindCount = two ? Object.fromEntries(['ca', 'pcf'].map((k) => [k, [...begChecks, ...old, ...advs].filter((a) => caKind(a) === k).length])) : null;
   if (two) { const keep = (arr) => arr.filter(kOk); begChecks.splice(0, begChecks.length, ...keep(begChecks)); old.splice(0, old.length, ...keep(old)); advs.splice(0, advs.length, ...keep(advs)); }
-  const liqs = two ? liqs0k.filter(lOk) : liqs0k;
+  const liqs = two ? liqs0k.filter(lOk).map((l) => (kd === 'pcf' ? asFifo(l) : l)) : liqs0k;   // Petty Cash Fund: all first in, first out
   const beg = r2((kd ? BEG_OF[kd] : BEG_KEYS).reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0));
   const begSum = r2([...begChecks, ...old].reduce((n, a) => n + (+a.amount || 0), 0));
   const rest = r2(beg - begSum);
@@ -170,14 +170,14 @@ export async function advancesView(ctx) {
     const ps = split.filter((x) => x.srcId === l.id);
     const to = ps.map((x) => { const b = list.find((y) => y.id === x.advanceId); return b ? (b.rest ? 'Beginning' : b.checkNo) : 'not matched'; });
     const tip = ps.map((x, i) => to[i] + ': ₱' + money(x.amount)).join('\n');
-    return '<span class="pill p-part" title="' + esc(tip) + '">Not identified · FIFO</span>' + (to.length ? '<br><small class="dim">→ ' + esc([...new Set(to)].join(', ')) + '</small>' : '');
+    return '<span class="pill p-part" title="' + esc(tip) + '">' + (l.pcf ? 'First in, first out' : 'Not identified · FIFO') + '</span>' + (to.length ? '<br><small class="dim">→ ' + esc([...new Set(to)].join(', ')) + '</small>' : '');
   };
   const lqBody = `${enc ? (list.length ? `<div class="cd-entry lq-entry">
         <div class="field"><label for="lq-type">Type</label><select class="input" id="lq-type"><option value="liq" ${LAST.lqType !== 'refund' ? 'selected' : ''}>Liquidation</option><option value="refund" ${LAST.lqType === 'refund' ? 'selected' : ''}>Refund</option></select></div>
         <div class="field"><label for="lq-date">Date</label><input class="input" type="date" id="lq-date" value="${esc(LAST.lqDate)}"></div>
         <div class="field"><label for="lq-ref" id="lq-refl">${LAST.lqType === 'refund' ? 'OR No.' : 'LR No. / Reference'}</label><input class="input mono" id="lq-ref" placeholder="${LAST.lqType === 'refund' ? 'OR No. of the refund' : 'LR, JEV or other'}" autocomplete="off"></div>
         <div class="field"><label for="lq-amt">Amount (₱)</label><input class="input r" id="lq-amt" inputmode="decimal" autocomplete="off"></div>
-        <div class="field"><label for="lq-for">For Check No.</label><select class="input" id="lq-for">${(open.length ? open : list).map((a) => `<option value="${esc(a.id)}">${esc(advLabel(a))}</option>`).join('')}${open.length && open.length < list.length ? `<optgroup label="Fully liquidated">${list.filter((a) => a.bal <= 0.004).map((a) => `<option value="${esc(a.id)}">${esc(advLabel(a))}</option>`).join('')}</optgroup>` : ''}<option value="${FIFO}">Not identified (first in, first out)</option></select></div>
+        ${kd === 'pcf' ? '<div class="field"><label>For</label><span class="pill p-part" title="A replenishment or liquidation of the Petty Cash Fund is not matched to a check: it goes to the oldest balance first.">First in, first out</span></div>' : `<div class="field"><label for="lq-for">For Check No.</label><select class="input" id="lq-for">${(open.length ? open : list).map((a) => `<option value="${esc(a.id)}">${esc(advLabel(a))}</option>`).join('')}${open.length && open.length < list.length ? `<optgroup label="Fully liquidated">${list.filter((a) => a.bal <= 0.004).map((a) => `<option value="${esc(a.id)}">${esc(advLabel(a))}</option>`).join('')}</optgroup>` : ''}<option value="${FIFO}">Not identified (first in, first out)</option></select></div>`}
         <button class="btn primary" type="button" id="lq-enter">Enter</button></div>
       <div class="ca-tools"><a href="#" class="cd-link" data-tpl="lq">Template</a><button class="btn sm" type="button" data-imp="lq">Import from Excel</button></div>` : '<div class="cd-info">Encode the cash advance first, then its liquidations.</div>') : ''}
     ${lqRows.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col">LR No. / OR No.</th><th scope="col">Particulars</th><th scope="col" class="r">Amount (₱)</th><th scope="col">For Check No.</th><th scope="col" class="r"></th></tr></thead>
@@ -242,7 +242,7 @@ export async function advancesView(ctx) {
       amtBlur('#lq-amt'); enterOn(['#lq-ref', '#lq-amt'], '#lq-enter');
       $('#lq-type').onchange = (e) => { const rf = e.target.value === 'refund'; LAST.lqType = e.target.value; $('#lq-refl').textContent = rf ? 'OR No.' : 'LR No. / Reference'; $('#lq-ref').placeholder = rf ? 'OR No. of the refund' : 'LR, JEV or other'; };
       le.onclick = async () => {
-        const v = { type: $('#lq-type').value, date: $('#lq-date').value, ref: $('#lq-ref').value.trim(), particulars: '', amount: num($('#lq-amt').value), advanceId: $('#lq-for').value, ...(two ? { pcf: kd === 'pcf' } : {}) };
+        const v = { type: $('#lq-type').value, date: $('#lq-date').value, ref: $('#lq-ref').value.trim(), particulars: '', amount: num($('#lq-amt').value), advanceId: kd === 'pcf' ? FIFO : $('#lq-for').value, ...(two ? { pcf: kd === 'pcf' } : {}) };
         const err = checkLiq(v); if (err) return bad(err);
         if (!(await okOver(list.find((a) => a.id === v.advanceId), v.amount, 0))) return;
         LAST.lqDate = v.date; LAST.lqType = v.type; LAST.focus = 'lq';
@@ -257,7 +257,7 @@ export async function advancesView(ctx) {
     } catch (err) { toast(err.message || String(err), 'bad'); } }; });
     $$('[data-imp]').forEach((b) => { b.onclick = () => importRows(b.dataset.imp, { refs, base, allAdv, list, o, accounts }); });
     $$('[data-eca]').forEach((b) => { b.onclick = () => editAdv(refs, list.find((a) => a.id === b.dataset.eca), allAdv, liqs, acctOpts, { actx, jrAll, o, code: caCodeOf(exam, refs.lgu[audit.lguId], two ? caKind(list.find((a) => a.id === b.dataset.eca) || {}) : '') }); });
-    $$('[data-elq]').forEach((b) => { b.onclick = () => editLiq(refs, liqs.find((l) => l.id === b.dataset.elq), list, outOf); });
+    $$('[data-elq]').forEach((b) => { b.onclick = () => editLiq(refs, liqs.find((l) => l.id === b.dataset.elq), list, outOf, kd === 'pcf'); });
     if (LAST.focus) { const el = $(LAST.focus === 'ca' ? '#ca-check' : '#lq-ref'); if (el) el.focus(); LAST.focus = ''; }
   } };
 }
@@ -320,7 +320,7 @@ async function editAdv(refs, a, advs, liqs, acctOpts, J) {
   emitChange('local'); toast(`Check No. ${act.checkNo} saved.`, 'ok');
 }
 
-async function editLiq(refs, l, list, outOf) {
+async function editLiq(refs, l, list, outOf, pcfOnly) {
   if (!l) return;
   let act = null;
   const v = await modal({ title: `Edit liquidation ${l.ref || ''}`,
@@ -328,7 +328,7 @@ async function editLiq(refs, l, list, outOf) {
       <div class="field"><label for="el-date">Date</label><input class="input" type="date" id="el-date" value="${esc(l.date)}"></div>
       <div class="field"><label for="el-ref">LR No. / Reference</label><input class="input mono" id="el-ref" value="${esc(l.ref || '')}"></div>
       <div class="field"><label for="el-amt">Amount (₱)</label><input class="input r" id="el-amt" inputmode="decimal" value="${esc(money(l.amount))}"></div>
-      <div class="field"><label for="el-for">For Check No.</label><select class="input" id="el-for">${list.map((a) => `<option value="${esc(a.id)}" ${a.id === l.advanceId ? 'selected' : ''}>${esc(a.rest ? `Beginning balance (not itemized) · ₱${money(a.bal)} left` : `${a.checkNo}${a.beg ? ' (Beginning)' : ''} · ${a.particulars || fmtDate(a.date)} · ₱${money(a.bal)} left`)}</option>`).join('') + `<option value="${FIFO}" ${l.advanceId === FIFO ? 'selected' : ''}>Not identified (first in, first out)</option>`}</select></div></div>
+      ${pcfOnly ? `<input type="hidden" id="el-for" value="${FIFO}"><div class="field"><label>For</label><span class="pill p-part">First in, first out</span></div>` : `<div class="field"><label for="el-for">For Check No.</label><select class="input" id="el-for">${list.map((a) => `<option value="${esc(a.id)}" ${a.id === l.advanceId ? 'selected' : ''}>${esc(a.rest ? `Beginning balance (not itemized) · ₱${money(a.bal)} left` : `${a.checkNo}${a.beg ? ' (Beginning)' : ''} · ${a.particulars || fmtDate(a.date)} · ₱${money(a.bal)} left`)}</option>`).join('') + `<option value="${FIFO}" ${l.advanceId === FIFO ? 'selected' : ''}>Not identified (first in, first out)</option>`}</select></div></div>`}
       <label class="cer-tick" id="el-cntbox" ${outOf(l.date) ? '' : 'hidden'}><input type="checkbox" id="el-cnt" ${l.countAnyway ? 'checked' : ''}> Count even if outside the scope</label>`,
     onOpen: (bg) => { $('#el-date', bg).oninput = () => { $('#el-cntbox', bg).hidden = !outOf($('#el-date', bg).value); }; },
     buttons: [{ label: 'Delete', value: 'del' }, { label: 'Cancel', value: null }, { label: 'Save', cls: 'primary', value: 'save', check: (bg) => {

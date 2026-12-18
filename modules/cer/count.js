@@ -124,6 +124,10 @@ export async function countView(ctx) {
   const caKey = books.find((b) => b.key === 'ca') ? 'ca' : '';
   const open = caKey ? openAdvances(f, o, exam, audit, advs, liqs) : [];
   const itemOf = (id) => d.items.find((it) => it.advanceId === id);
+  // Petty Cash Fund kept apart: its cash items are the paid vouchers presented, not per check (a line saved per check stays, as a voucher line).
+  const pcfBook = books.find((b) => b.key === 'pcf');
+  if (pcfBook) d.items.forEach((it) => { if (it.advanceId && it.appliesTo === 'pcf') delete it.advanceId; });
+  const isPv = (it) => !!pcfBook && !it.advanceId && it.appliesTo === 'pcf';
   const orphans = d.items.filter((it) => it.advanceId && !open.some((a) => a.id === it.advanceId));
   const unliqTot = r2(open.reduce((n, a) => n + a.unliq, 0));
   const auditor = isAuditor(refs);
@@ -191,8 +195,14 @@ export async function countView(ctx) {
             <div class="field"><label for="ci-amt">Amount Presented (₱)</label><input class="input r" id="ci-amt" inputmode="decimal" autocomplete="off"></div>
             <button class="btn primary" type="button" id="ci-enter">Enter</button></div>` : ''}
           ${open.length || orphans.length ? caLinesHtml(open, orphans, itemOf, audit, enc, unliqTot) : ''}
-          ${d.items.some((it) => !it.advanceId) ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Particulars</th><th scope="col">Applies to</th><th scope="col" class="r">Presented (₱)</th><th scope="col" class="r">Allowed (₱)</th><th scope="col" class="r">Disallowed (₱)</th><th scope="col"></th></tr></thead>
-            <tbody>${d.items.map((it, i) => (it.advanceId ? '' : itemRow(it, i))).join('')}<tr class="cc-tot"><td colspan="2">Total cash items (with the cash advance lines)</td><td class="r">${money(d.items.reduce((n, x) => n + (+x.presented || 0), 0))}</td><td class="r" id="cc-alt"></td><td class="r" id="cc-dist"></td><td></td></tr></tbody></table></div>`
+          ${pcfBook ? `<div class="cc-cahead"><b>Petty Cash Fund</b> · unliquidated as of the cut-off (${esc(fmtDate(audit.countDate))}): <b>₱${money(pcfBook.books)}</b> <span class="dim">first in, first out; the paid vouchers / receipts presented, not per check</span></div>
+            ${enc ? `<div class="cd-entry cc-entry"><div class="field"><label for="pv-part">Particulars</label><input class="input" id="pv-part" value="Paid vouchers / receipts not yet replenished" autocomplete="off"></div>
+              <div class="field"><label for="pv-amt">Amount Presented (₱)</label><input class="input r" id="pv-amt" inputmode="decimal" autocomplete="off"></div>
+              <button class="btn primary" type="button" id="pv-enter">Enter</button></div>` : ''}
+            ${d.items.some(isPv) ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Particulars</th><th scope="col">Applies to</th><th scope="col" class="r">Presented (₱)</th><th scope="col" class="r">Allowed (₱)</th><th scope="col" class="r">Disallowed (₱)</th><th scope="col"></th></tr></thead>
+              <tbody>${d.items.map((it, i) => (isPv(it) ? itemRow(it, i) : '')).join('')}<tr class="cc-tot"><td colspan="2">Total, Petty Cash Fund</td><td class="r">${money(r2(d.items.filter(isPv).reduce((n, x) => n + (+x.presented || 0), 0)))}</td><td class="r">${money(r2(d.items.filter(isPv).reduce((n, x) => n + (num(x.allowed ?? x.presented) || 0), 0)))}</td><td></td><td></td></tr></tbody></table></div>` : '<p class="af-note">No paid voucher entered yet for the Petty Cash Fund.</p>'}` : ''}
+          ${d.items.some((it) => !it.advanceId && !isPv(it)) ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Particulars</th><th scope="col">Applies to</th><th scope="col" class="r">Presented (₱)</th><th scope="col" class="r">Allowed (₱)</th><th scope="col" class="r">Disallowed (₱)</th><th scope="col"></th></tr></thead>
+            <tbody>${d.items.map((it, i) => (it.advanceId || isPv(it) ? '' : itemRow(it, i))).join('')}<tr class="cc-tot"><td colspan="2">Total cash items (with the cash advance lines)</td><td class="r">${money(d.items.reduce((n, x) => n + (+x.presented || 0), 0))}</td><td class="r" id="cc-alt"></td><td class="r" id="cc-dist"></td><td></td></tr></tbody></table></div>`
             : open.length ? '' : '<p class="af-note">No cash item yet.</p>'}
         </div>
       </section>
@@ -224,8 +234,8 @@ function openAdvances(f, o, exam, audit, advs, liqs) {
   // Disbursing and Petty Cash Custodian: the cash advances and the Petty Cash Fund each on their own (beginning, first in, first out).
   if (hasPcf(exam)) {
     const mineA = advs.filter((a) => a.officerId === o.id);
-    return ['ca', 'pcf'].flatMap((k) => openKind(f, o, exam, audit, advs.filter((a) => a.officerId !== o.id || caKind(a) === k),
-      liqs.filter((l) => l.officerId !== o.id || liqKind(l, mineA) === k).map((l) => (k === 'pcf' && l.advanceId === '__beg' ? { ...l, advanceId: '__begpcf' } : l)), k));
+    // Per check: the cash advances only. The Petty Cash Fund is counted as one (its paid vouchers, not per check).
+    return openKind(f, o, exam, audit, advs.filter((a) => a.officerId !== o.id || caKind(a) === 'ca'), liqs.filter((l) => l.officerId !== o.id || liqKind(l, mineA) === 'ca'), 'ca');
   }
   return openKind(f, o, exam, audit, advs, liqs, '');
 }
@@ -358,6 +368,16 @@ function wireCount(c) {
     $('.cc-cap', tr).value = money(a.unliq); $('.cc-caa', tr).value = money(a.unliq); paint(); caPaint(); }; });
   $$('[data-carm]').forEach((b) => { b.onclick = () => { const it = d.items.find((x) => x.advanceId === b.dataset.carm); if (it) d.items.splice(d.items.indexOf(it), 1); refresh(); }; });
   caPaint();
+  const pe = $('#pv-enter');
+  if (pe) {
+    const addPv = () => {
+      const p = $('#pv-part').value.trim() || 'Paid vouchers / receipts not yet replenished', a = num($('#pv-amt').value);
+      if (!a || a <= 0) return bad('Enter the amount presented.');
+      d.items.push({ particulars: p, appliesTo: 'pcf', presented: a, allowed: a });
+      refresh();
+    };
+    pe.onclick = addPv; $('#pv-amt').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addPv(); } };
+  }
   const ce = $('#ci-enter');
   if (ce) {
     const add = () => {
