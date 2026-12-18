@@ -142,6 +142,28 @@ export function wpLines(c, paper, ver) {
   return { paper, book, beg, lines, groups, lo: lines.some((l) => l.rem), tot: { d: sum('d'), c: sum('c'), cd: sum('cd'), cc: sum('cc'), k: sum('k') }, end: ga, endCb: gb, edited: lines.filter((l) => l.edited).length };
 }
 
+// Petty Cash Fund (liquidated in full at the end of each year): a "Balance, December 31" line after the last entry of each year
+// within the scope. Items: { l } a line, { ye, ga, gb } a year-end balance (Per Audit, Per CashBook).
+export const isPcfPaper = (exam, paper) => { const f = (exam && exam.functions) || [];
+  return paper === 'a2p' || (paper === 'a2a' && f.includes('pettycash') && !f.includes('disbursing') && !f.includes('special')); };
+export function withYearEnds(lines, beg, from, to) {
+  const out = []; let ga = beg, gb = beg;
+  const ends = []; for (let y = +String(from || to).slice(0, 4); y <= +String(to).slice(0, 4); y++) { const d = `${y}-12-31`; if ((!from || d >= from) && d < to) ends.push(d); }
+  let k = 0;
+  lines.forEach((l) => { while (k < ends.length && l.date > ends[k]) { out.push({ ye: ends[k], ga, gb }); k++; } out.push({ l }); ga = l.ga; gb = l.gb; });
+  while (k < ends.length) { out.push({ ye: ends[k], ga, gb }); k++; }
+  return out;
+}
+
+// The same for a statement by month: rows { m: 'YYYY-MM' }, bal(row) its running balance; start the balance at the beginning.
+export function yeMonths(rows, bal, start, from, to) {
+  const out = []; let b = start;
+  const ends = []; for (let y = +String(from || to).slice(0, 4); y <= +String(to).slice(0, 4); y++) { const d = `${y}-12-31`; if ((!from || d >= from) && d < to) ends.push(d); }
+  let k = 0;
+  rows.forEach((l) => { while (k < ends.length && l.m > ends[k].slice(0, 7)) { out.push({ ye: ends[k], b }); k++; } out.push({ l }); b = bal(l); });
+  while (k < ends.length) { out.push({ ye: ends[k], b }); k++; }
+  return out;
+}
 /* ---------- Annex E, F, G: Reconciliation Statements of Accountability ---------- */
 // Balance per books (and its reconciling items): from Verification, Reconciliation with the Officer's Books.
 // Balance per Cash Book: from the working paper's Per CashBook, its reconciling items are the working paper's differences.
@@ -230,8 +252,8 @@ export function wpHtml(c, view, ver, edit) {
       <tr>${lo ? '<th>From</th><th>To</th>' : ''}<th class="r">${title[3]}</th><th class="r">${title[4]}</th><th class="r">Balance</th><th class="r">${title[3]}</th><th class="r">${title[4]}</th><th class="r">Balance</th></tr></thead>
       <tbody>${(w.groups && w.groups.length > 1 ? w.groups : [{ fund: '', beg: w.beg, lines: w.lines }]).map((g) => `${g.fund ? `<tr class="rp-form"><td colspan="${lo ? 11 : 10}"><b>${esc(g.fund)}</b></td></tr>` : ''}
       <tr><td>${esc(fmtDate(A.from))}</td><td>Beginning Balance</td>${E}<td></td><td></td><td class="r">${amt(g.beg)}</td><td></td><td></td><td class="r">${amt(g.beg)}</td><td class="r">-</td></tr>
-      ${g.lines.map((l) => `<tr${l.edited ? ' class="wp-diff"' : ''}><td>${esc(fmtDate(l.date))}</td><td>${esc(l.part)}</td>${noTd(l)}<td class="r">${amt(l.d)}</td><td class="r">${amt(l.c)}</td><td class="r">${amt(l.ga)}</td>
-        <td class="r">${cell(l, 'd', l.cd)}</td><td class="r">${cell(l, 'c', l.cc)}</td><td class="r">${amt(l.gb)}</td><td class="r">${amt(l.k)}</td></tr>`).join('')}
+      ${(isPcfPaper(c.exam, paper) ? withYearEnds(g.lines, g.beg, A.from, A.to) : g.lines.map((l) => ({ l }))).map(({ l, ye, ga: ya, gb: yb }) => (ye ? `<tr class="rp-sub"><td>${esc(fmtDate(ye))}</td><td><b>Balance, ${esc(fmtDate(ye))}</b> <span class="dim">(year-end)</span></td>${E}<td></td><td></td><td class="r"><b>${amt(ya)}</b></td><td></td><td></td><td class="r"><b>${amt(yb)}</b></td><td></td></tr>` : `<tr${l.edited ? ' class="wp-diff"' : ''}><td>${esc(fmtDate(l.date))}</td><td>${esc(l.part)}</td>${noTd(l)}<td class="r">${amt(l.d)}</td><td class="r">${amt(l.c)}</td><td class="r">${amt(l.ga)}</td>
+        <td class="r">${cell(l, 'd', l.cd)}</td><td class="r">${cell(l, 'c', l.cc)}</td><td class="r">${amt(l.gb)}</td><td class="r">${amt(l.k)}</td></tr>`)).join('')}
       ${g.fund ? `<tr class="rp-sub"><td></td><td><i>Subtotal, ${esc(g.fund)}</i></td>${E}<td class="r">${amt(g.tot.d)}</td><td class="r">${amt(g.tot.c)}</td><td class="r">${amt(g.end)}</td><td class="r">${amt(g.tot.cd)}</td><td class="r">${amt(g.tot.cc)}</td><td class="r">${amt(g.endCb)}</td><td class="r">${amt(g.tot.k)}</td></tr>` : ''}`).join('')}
       <tr class="tot"><td></td><td>Total</td>${E}<td class="r">${amt(w.tot.d)}</td><td class="r">${amt(w.tot.c)}</td><td class="r">${amt(w.end)}</td><td class="r">${amt(w.tot.cd)}</td><td class="r">${amt(w.tot.cc)}</td><td class="r">${amt(w.endCb)}</td><td class="r">${amt(w.tot.k)}</td></tr></tbody></table>
     <div class="rp-signs">${sign('Prepared by', prep)}${sign('Reviewed by', rev)}</div></div>`;
@@ -759,13 +781,15 @@ export async function downloadReport(c, ver) {
   const caTpl = wb.getWorksheet('Accountability-CA');
   if (pcfS2) { const w3 = wb.addWorksheet('Accountability-PCF'); w3.model = { ...caTpl.model, name: 'Accountability-PCF', id: w3.id }; w3.orderNo = caTpl.orderNo + 0.5; copyMerges(caTpl, w3); }
   const fillCa = (ws, key, caS) => {
+    const fnsP = exam.functions || [], ye = key === 'pcf' || (fnsP.includes('pettycash') && !fnsP.includes('disbursing') && !fnsP.includes('special'));   // Petty Cash Fund: year-end lines
+    const yeOf = (rows, bal, start) => (ye ? yeMonths(rows, bal, start, A.from, A.to) : rows.map((l) => ({ l })));
     heads(ws);
 
     // Two or more funds (the funds of the checks): one section per fund, each with its beginning, months and balance, then the
     // total of all funds; rows added past the form's, as in Annex C. One fund: as before.
     const fsCa = fundSplit(A, key);
     if (fsCa) {
-      const need = fsCa.reduce((n, g) => n + g.lines.length + 3, 0), X = Math.max(0, need - 37);
+      const need = fsCa.reduce((n, g) => n + yeOf(g.lines, (l) => l.b, g.start).length + 3, 0), X = Math.max(0, need - 37);
       Object.values(ws._merges || {}).map((m) => ({ ...(m.model || m) })).filter((mm) => mm.top >= 13 && mm.top <= 49).forEach((mm) => ws.unMergeCells(mm.top, mm.left, mm.bottom, mm.right));
       if (X) ws.spliceRows(50, 0, ...Array.from({ length: X }, () => []));
       const R = (n) => (n >= 50 ? n + X : n), heads2 = [], strong = [];
@@ -774,7 +798,7 @@ export async function downloadReport(c, ver) {
       fsCa.forEach((g) => {
         heads2.push(rr); put(g.fund.toUpperCase(), null, null, null);
         put(`Balance, ${fmtDate(A.from)}`, g.pd || null, g.pc || null, g.start);
-        g.lines.forEach((l) => put(mLabel(l.m), l.d, l.c, l.b));
+        yeOf(g.lines, (l) => l.b, g.start).forEach(({ l, ye: d, b }) => (d ? (strong.push(rr), put(`Balance, ${fmtDate(d)} (year-end)`, null, null, b)) : put(mLabel(l.m), l.d, l.c, l.b)));
         strong.push(rr); put(`Balance, ${fmtDate(A.to)}`, g.d, g.c, g.bal);
       });
       const end = rr; hideRows(ws, rr, 49 + X);
@@ -793,7 +817,9 @@ export async function downloadReport(c, ver) {
     const p0 = preOf(key); let run = r2(caS.beg + p0.d - p0.c);
     set(ws, 'C13', fmtDate(A.from)); if (p0.d) set(ws, 'D13', p0.d); if (p0.c) set(ws, 'E13', p0.c); set(ws, 'F13', run);
     let rr = 14;
-    months([key]).slice(0, 36).forEach((m) => { const a = mSum(key, m); run = r2(run + a.d - a.c); set(ws, `B${rr}`, mLabel(m)); set(ws, `D${rr}`, a.d); set(ws, `E${rr}`, a.c); set(ws, `F${rr}`, run); rr++; });
+    const mrows = months([key]).slice(0, 36).map((m) => { const a = mSum(key, m); run = r2(run + a.d - a.c); return { m, d: a.d, c: a.c, b: run }; });
+    yeOf(mrows, (l) => l.b, r2(caS.beg + p0.d - p0.c)).slice(0, 36).forEach(({ l, ye: d, b }) => { if (d) { set(ws, `B${rr}`, `Balance, ${fmtDate(d)} (year-end)`); set(ws, `F${rr}`, b); { const cl = ws.getCell(`B${rr}`), st2 = JSON.parse(JSON.stringify(cl.style || {})); st2.font = { ...(st2.font || {}), bold: true }; cl.style = st2; } }
+      else { set(ws, `B${rr}`, mLabel(l.m)); set(ws, `D${rr}`, l.d); set(ws, `E${rr}`, l.c); set(ws, `F${rr}`, l.b); } rr++; });
     hideRows(ws, rr, 49);
     set(ws, 'C50', fmtDate(A.to)); set(ws, 'D50', caS.debit); set(ws, 'E50', caS.credit); set(ws, 'F50', caS.balance);
     set(ws, 'B56', prep.name); set(ws, 'B57', prep.pos); set(ws, 'B58', prep.des); set(ws, 'E56', rev.name); set(ws, 'E57', rev.pos); set(ws, 'E58', rev.des);
@@ -992,7 +1018,9 @@ function wpSheetNew(wb, c, view, ver, name) {
   groups.forEach((g) => {
     if (g.fund) { wcell(ws, r, 1, g.fund, { b: true, box: true, fill: 'FFF7F9FC' }); for (let k = 2; k <= N; k++) wcell(ws, r, k, null, { box: true, fill: 'FFF7F9FC', keep: true }); ws.mergeCells(r, 1, r, N); r++; }
     line([fmtDate(A.from), 'Beginning Balance', ...nos(null), null, null, g.beg, null, null, g.beg, 0]);
-    g.lines.forEach((l) => line([fmtDate(l.date), l.part, ...nos(l), l.d || 0, l.c || 0, l.ga, l.cd || 0, l.cc || 0, l.gb, l.k], l.edited ? { fill: 'FFFFF4E5' } : {}, lo && !!l.bn));
+    (isPcfPaper(c.exam, paper) ? withYearEnds(g.lines, g.beg, A.from, A.to) : g.lines.map((l) => ({ l }))).forEach(({ l, ye, ga: ya, gb: yb }) => (ye
+      ? line([fmtDate(ye), `Balance, ${fmtDate(ye)} (year-end)`, ...nos(null), null, null, ya, null, null, yb, null], { b: true })
+      : line([fmtDate(l.date), l.part, ...nos(l), l.d || 0, l.c || 0, l.ga, l.cd || 0, l.cc || 0, l.gb, l.k], l.edited ? { fill: 'FFFFF4E5' } : {}, lo && !!l.bn)));
     if (g.fund) line(['', `Subtotal, ${g.fund}`, ...nos(null), g.tot.d, g.tot.c, g.end, g.tot.cd, g.tot.cc, g.endCb, g.tot.k], { i: true, b: true });
   });
   line(['', 'Total', ...nos(null), w.tot.d, w.tot.c, w.end, w.tot.cd, w.tot.cc, w.endCb, w.tot.k], { b: true, fill: 'FFF3F4F6' });

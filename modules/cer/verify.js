@@ -341,6 +341,16 @@ export async function verifyView(ctx) {
   if (PCF.left > 0.004) { const a = PCF.oldest;
     add('pcf|open', 'Cash Advances', `Petty Cash Fund: ₱${money(PCF.left)} not yet liquidated as of the count (first in, first out; oldest ${a.rest ? 'the beginning balance' : `Check No. ${a.checkNo}, ${fmtDate(a.date)}`}).`, '#/cer/advances?kd=pcf',
       'ca', [esc(a.rest ? 'Petty Cash Fund' : `Petty Cash Fund (oldest ${a.checkNo})`), esc(fmtDate(a.date)), 'Petty Cash Fund, first in, first out', money(PCF.left), money(PCF.left), `<span class="pill p-flag">${Math.max(0, days(a.date || to, to))}</span>`], PCF.left); }
+  // The Petty Cash Fund is liquidated in full at the end of each year (then a new fund in January): its balance per books at
+  // each 31 December within the scope should be nil.
+  { const fns = exam.functions || [], pk = st.some((x) => x.key === 'pcf') ? 'pcf' : fns.includes('pettycash') && !fns.includes('disbursing') && !fns.includes('special') && st.some((x) => x.key === 'ca') ? 'ca' : '';
+    const mv = pk && moves[pk];
+    if (mv) for (let y = +String(from || to).slice(0, 4); y <= +String(to).slice(0, 4); y++) {
+      const d = `${y}-12-31`; if ((from && d < from) || d > to) continue;
+      const b = r2(mv.beg + mv.list.filter((x) => x.date <= d).reduce((n, x) => n + x.debit - x.credit, 0));
+      if (Math.abs(b) > 0.004) add(`pcfye|${y}`, 'Cash Advances', `Petty Cash Fund not fully liquidated at year-end: ₱${money(b)} balance as of ${fmtDate(d)} (the fund is liquidated in full at the end of the year, and a new fund set up in January).`, '#/cer/advances?kd=pcf',
+        'pcfye', [esc(fmtDate(d)), money(b)], b);
+    } }
   mineAdv.forEach((a) => {
     const mine = SL.filter((x) => x.advanceId === a.id), ff = mine.some((x) => x.fifo) ? ' (first in, first out, not yet matched)' : '';
     const l = r2(mine.reduce((n, x) => n + (+x.amount || 0), 0)); const left = r2((+a.amount || 0) - l);
@@ -467,6 +477,7 @@ export async function verifyView(ctx) {
     ca: { t: 'Unliquidated at the count', cols: ['Check No.', 'Date', 'Purpose', 'Amount|r', 'Unliquidated|r', 'Days|r'] },
     rfdep: { t: 'Refunds deposited without an official receipt', cols: ['Date deposited', 'Deposit slip', 'For Check No.', 'Amount|r'] },
     caover: { t: 'Over-liquidated', cols: ['Check No.', 'Date', 'Amount|r', 'Over by|r'] },
+    pcfye: { t: 'Petty Cash Fund not fully liquidated at year-end', cols: ['As of', 'Balance|r'] },
     banklate: { t: 'Deposits credited late by the bank', cols: ['Deposit', 'Date', 'Amount|r', 'Credited', 'Days|r'] },
     bank: { t: 'Bank statement checks', cols: ['What was found'] },
     bond: { t: 'Bond of the accountable officer', cols: ['What was found'] },

@@ -16,7 +16,7 @@ import { mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agen
 import { loadForms, saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
 import { accountability, fundSplit, oneColl, soaForms, c1Name } from './verify.js';
 import { tovData, tovHtml, tovId } from './turnover.js';
-import { WP, wpLines, wpHtml, rsaHtml, wireWp, downloadReport, downloadWp, lguOneBook } from './wp.js';
+import { WP, wpLines, wpHtml, rsaHtml, wireWp, downloadReport, downloadWp, lguOneBook, yeMonths } from './wp.js';
 
 const flat = (r) => ({ id: r.id, ...r.data });
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -365,6 +365,9 @@ function soa(c, which) {
   const nz = (v) => (v ? money(v) : '');
   const lines = months.map((m) => ({ m, v: cols.map((x) => { const ls = A.moves[x.key].list.filter((y) => y.date.startsWith(m) && (!A.from || y.date >= A.from)); const d = r2(ls.reduce((n, y) => n + y.debit, 0)), cr = r2(ls.reduce((n, y) => n + y.credit, 0)); run[x.key] = r2(run[x.key] + d - cr); return { d, cr, b: run[x.key] }; }) }));
   const multi = cols.length > 1;
+  // Petty Cash Fund (liquidated in full each year end): a "Balance, December 31" line after each year's months.
+  const fnsP = c.exam?.functions || [], isPcfSt = which === 'pcf' || (which === 'ca' && fnsP.includes('pettycash') && !fnsP.includes('disbursing') && !fnsP.includes('special'));
+  const yeRow = (d, b, n) => `<tr class="rp-fundt"><td>Balance, ${esc(fmtDate(d))} <span class="dim">(year-end)</span></td>${'<td></td>'.repeat(n)}<td class="r">${amt(b)}</td></tr>`;
   const crName = (x) => (x.key === 'pcf' ? 'Replenishments' : x.key === 'ca' ? 'Liquidations' : x.kind === 'SCR' ? 'Remittances' : 'Deposits');
   const drName = (x) => (x.key === 'pcf' ? 'Petty Cash Fund' : x.key === 'ca' ? 'Cash Advances' : 'Collections');
   const tot = (key) => { const ls = A.moves[key].list; return { d: r2(ls.reduce((n, y) => n + y.debit, 0)), cr: r2(ls.reduce((n, y) => n + y.credit, 0)) }; };
@@ -377,7 +380,7 @@ function soa(c, which) {
     const TD = r2(fs.reduce((n, g) => n + g.d, 0)), TC = r2(fs.reduce((n, g) => n + g.c, 0));
     const body2 = fs.map((g) => `<tr class="rp-fundh"><td colspan="4"><b>${esc(g.fund.toUpperCase())}</b></td></tr>
       <tr><td>Balance, ${esc(fmtDate(A.from))}</td><td class="r">${nz(g.pd)}</td><td class="r">${nz(g.pc)}</td><td class="r">${amt(g.start)}</td></tr>
-      ${g.lines.map((l) => `<tr><td>${mName(l.m)}</td><td class="r">${money(l.d)}</td><td class="r">${money(l.c)}</td><td class="r">${amt(l.b)}</td></tr>`).join('')}
+      ${(isPcfSt ? yeMonths(g.lines, (l) => l.b, g.start, A.from, A.to) : g.lines.map((l) => ({ l }))).map(({ l, ye, b }) => (ye ? yeRow(ye, b, 2) : `<tr><td>${mName(l.m)}</td><td class="r">${money(l.d)}</td><td class="r">${money(l.c)}</td><td class="r">${amt(l.b)}</td></tr>`)).join('')}
       <tr class="rp-fundt"><td>Balance, ${esc(fmtDate(A.to))}</td><td class="r">${money(g.d)}</td><td class="r">${money(g.c)}</td><td class="r">${amt(g.bal)}</td></tr>`).join('');
     const html2 = `<div class="rp-page rp-wide"><div class="rp-top"><span></span><span class="r"><b>${annex}</b></span></div>
     <p class="c">Republic of the Philippines<br><b>${esc(agency)}</b><br>${esc(station)}</p>
@@ -400,7 +403,7 @@ function soa(c, which) {
     <table class="rp-t"><thead><tr><th rowspan="2">Particulars</th>${cols.map((x) => `<th colspan="3">${esc(x.label)}</th>`).join('')}${multi ? '<th colspan="3">Total</th>' : ''}</tr>
       <tr>${cols.map((x) => `<th class="r">${drName(x)}</th><th class="r">${crName(x)}</th><th class="r">Balance</th>`).join('')}${multi ? '<th class="r">Collections</th><th class="r">Deposits / Remittances</th><th class="r">Balance</th>' : ''}</tr></thead>
       <tbody><tr><td>Balance, ${esc(fmtDate(A.from))}</td>${cols.map((x) => `<td class="r">${nz(pre[x.key].d)}</td><td class="r">${nz(pre[x.key].cr)}</td><td class="r">${money(run[x.key] === undefined ? A.moves[x.key].beg : r2(A.moves[x.key].beg + pre[x.key].d - pre[x.key].cr))}</td>`).join('')}${multi ? `<td class="r">${nz(all.d)}</td><td class="r">${nz(all.cr)}</td><td class="r">${money(all.beg)}</td>` : ''}</tr>
-      ${lines.map((l) => `<tr><td>${MONTHS[+l.m.slice(5) - 1]} ${l.m.slice(0, 4)}</td>${l.v.map((v) => `<td class="r">${money(v.d)}</td><td class="r">${money(v.cr)}</td><td class="r">${amt(v.b)}</td>`).join('')}${multi ? `<td class="r">${money(r2(l.v.reduce((n, v) => n + v.d, 0)))}</td><td class="r">${money(r2(l.v.reduce((n, v) => n + v.cr, 0)))}</td><td class="r">${amt(r2(l.v.reduce((n, v) => n + v.b, 0)))}</td>` : ''}</tr>`).join('')}
+      ${(isPcfSt && !multi ? yeMonths(lines, (l) => l.v[0].b, r2(A.moves[cols[0].key].beg + pre[cols[0].key].d - pre[cols[0].key].cr), A.from, A.to) : lines.map((l) => ({ l }))).map(({ l, ye, b }) => (ye ? yeRow(ye, b, 2) : `<tr><td>${MONTHS[+l.m.slice(5) - 1]} ${l.m.slice(0, 4)}</td>${l.v.map((v) => `<td class="r">${money(v.d)}</td><td class="r">${money(v.cr)}</td><td class="r">${amt(v.b)}</td>`).join('')}${multi ? `<td class="r">${money(r2(l.v.reduce((n, v) => n + v.d, 0)))}</td><td class="r">${money(r2(l.v.reduce((n, v) => n + v.cr, 0)))}</td><td class="r">${amt(r2(l.v.reduce((n, v) => n + v.b, 0)))}</td>` : ''}</tr>`)).join('')}
       <tr class="tot"><td>Balance, ${esc(fmtDate(A.to))}</td>${cols.map((x) => { const t = tot(x.key); return `<td class="r">${money(t.d)}</td><td class="r">${money(t.cr)}</td><td class="r">${amt(x.balance)}</td>`; }).join('')}${multi ? `<td class="r">${money(r2(cols.reduce((n, x) => n + tot(x.key).d, 0)))}</td><td class="r">${money(r2(cols.reduce((n, x) => n + tot(x.key).cr, 0)))}</td><td class="r">${amt(r2(cols.reduce((n, x) => n + x.balance, 0)))}</td>` : ''}</tr></tbody></table>
     <div class="rp-signs">${sign('Prepared by', prep)}${sign('Reviewed by', rev)}</div></div>`;
   const rows = [{ Month: `Balance, ${fmtDate(A.from)}`, ...Object.fromEntries(cols.flatMap((x) => [[`${x.label} – ${drName(x)}`, ''], [`${x.label} – ${crName(x)}`, ''], [`${x.label} – Balance`, A.moves[x.key].beg]])) },
