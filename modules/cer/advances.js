@@ -180,19 +180,19 @@ export async function advancesView(ctx) {
         ${kd === 'pcf' ? '<div class="field"><label>For</label><span class="pill p-part" title="A replenishment or liquidation of the Petty Cash Fund is not matched to a check: it goes to the oldest balance first.">First in, first out</span></div>' : `<div class="field"><label for="lq-for">For Check No.</label><select class="input" id="lq-for">${(open.length ? open : list).map((a) => `<option value="${esc(a.id)}">${esc(advLabel(a))}</option>`).join('')}${open.length && open.length < list.length ? `<optgroup label="Fully liquidated">${list.filter((a) => a.bal <= 0.004).map((a) => `<option value="${esc(a.id)}">${esc(advLabel(a))}</option>`).join('')}</optgroup>` : ''}<option value="${FIFO}">Not identified (first in, first out)</option></select></div>`}
         <button class="btn primary" type="button" id="lq-enter">Enter</button></div>
       <div class="ca-tools"><a href="#" class="cd-link" data-tpl="lq">Template</a><button class="btn sm" type="button" data-imp="lq">Import from Excel</button></div>` : '<div class="cd-info">Encode the cash advance first, then its liquidations.</div>') : ''}
-    ${lqRows.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col">LR No. / OR No.</th><th scope="col">Particulars</th><th scope="col" class="r">Amount (₱)</th><th scope="col">For Check No.</th><th scope="col" class="r"></th></tr></thead>
+    ${lqRows.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col">LR No. / OR No.</th><th scope="col">Particulars</th><th scope="col" class="r">Amount (₱)</th><th scope="col">${kd === 'pcf' ? 'Applied to (first in, first out)' : 'For Check No.'}</th><th scope="col" class="r"></th></tr></thead>
       <tbody>${lqRows.map((l) => { const a = list.find((x) => x.id === l.advanceId); return `<tr><td>${esc(fmtDate(l.date))}${outOf(l.date) ? (l.countAnyway ? '<br><span class="pill p-done">Outside the scope · counted</span>' : '<br><span class="pill p-flag">Outside the scope</span>') : ''}</td><td>${l.type === 'refund' ? '<span class="pill p-done">Refund</span>' : 'Liquidation'}</td><td class="mono">${esc(l.ref || '')}</td><td>${esc(liqText(l, a))}</td><td class="r">${money(l.amount)}</td>
         <td class="mono">${l.advanceId === FIFO ? fifoCell(l)
           : a ? (a.rest ? 'Beginning balance' : esc(a.checkNo) + (a.beg ? ' <span class="pill blue ca-begtag">Beginning</span>' : '')) : '<span class="dim">—</span>'}</td><td class="r">${enc ? `<button class="btn sm" type="button" data-elq="${esc(l.id)}" aria-label="Edit liquidation ${esc(l.ref || '')}">Edit</button>` : ''}</td></tr>`; }).join('')}</tbody>
       <tfoot><tr class="cd-foot"><td colspan="4">Total${fd ? `, ${esc(fd)}` : ''}${lqRows.some((l) => l.type === 'refund') ? ` <span class="dim">(refunds ₱${money(r2(lqRows.filter((l) => l.type === 'refund').reduce((n, l) => n + (+l.amount || 0), 0)))})</span>` : ''}</td><td class="r">${money(r2(lqRows.reduce((n, l) => n + (+l.amount || 0), 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
       : '<div class="empty"><b>No liquidation encoded yet.</b></div>'}
-    ${begChecks.length ? '<p class="af-note">Checks tagged Beginning were unliquidated as of the last cash exam; their amount is what was still unliquidated then. They are entered in Audit Setup, Beginning Balances.</p>' : ''}<p class="af-note">For Check No. starts on the oldest open cash advance; pick another when the LR names it. A liquidation larger than what is left on its check is flagged. A refund of an excess cash advance: choose Refund and type its OR No.</p>`;
+    ${begChecks.length ? '<p class="af-note">Checks tagged Beginning were unliquidated as of the last cash exam; their amount is what was still unliquidated then. They are entered in Audit Setup, Beginning Balances.</p>' : ''}${kd === 'pcf' ? '<p class="af-note">Petty Cash Fund: each liquidation (replenishment) goes first in, first out, to the beginning balance first, then the oldest check. No check is chosen, also on import. A refund: choose Refund and type its OR No.</p>' : '<p class="af-note">For Check No. starts on the oldest open cash advance; pick another when the LR names it. A liquidation larger than what is left on its check is flagged. A refund of an excess cash advance: choose Refund and type its OR No.</p>'}`;
 
   const openTxt = `${shown.filter((a) => !a.beg && a.bal > 0.004).length} open${shown.some((a) => a.beg && a.bal > 0.004) ? ' + beginning' : ''}`;
   const figs = `${fundChips}<div class="ca-figs"><span>${two ? `${KN[kd]} · ` : ''}${fd ? `${esc(fd)} · ` : ''}Beginning <b>₱ ${money(fB)}</b><small>as of ${esc(fmtDate(exam.lastExamDate)) || 'the last cash exam'}${begChecks.length ? ` · ${begChecks.length} check${begChecks.length === 1 ? '' : 's'}${rest > 0.004 ? ` + ₱${money(rest)} not itemized` : ''}` : ''}</small></span>
       <span>${kd === 'pcf' ? 'Checks' : 'Cash Advances'} <b>₱ ${money(fC)}</b></span><span>Liquidations <b class="ok">₱ ${money(fL)}</b></span><span class="ca-unliq">Unliquidated <b>₱ ${money(fU)}</b><small>${openTxt}</small></span></div>`;
   const body = `${hello}${top(true)}${kindChips}${figs}
-    ${tabs([['ca', 'Cash Advance', `${shown.filter((a) => !a.beg).length} check${shown.filter((a) => !a.beg).length === 1 ? '' : 's'} · ₱ ${money(fC)}`, caBody], ['lq', 'Liquidation', `${lqRows.length} entr${lqRows.length === 1 ? 'y' : 'ies'} · ₱ ${money(r2(lqRows.reduce((n, l) => n + (+l.amount || 0), 0)))}`, lqBody]])}
+    ${tabs([['ca', kd === 'pcf' ? 'Petty Cash Fund checks' : 'Cash Advance', `${shown.filter((a) => !a.beg).length} check${shown.filter((a) => !a.beg).length === 1 ? '' : 's'} · ₱ ${money(fC)}`, caBody], ['lq', 'Liquidation', `${lqRows.length} entr${lqRows.length === 1 ? 'y' : 'ies'} · ₱ ${money(r2(lqRows.reduce((n, l) => n + (+l.amount || 0), 0)))}`, lqBody]])}
     <div class="btn-row cd-actions"><button class="btn" type="button" id="ca-xls">Export to Excel</button></div>`;
 
   return { crumb, body, wire: () => {
@@ -255,7 +255,7 @@ export async function advancesView(ctx) {
       const ws = XLSX.utils.aoa_to_sheet([head]); ws['!cols'] = head.map((h) => ({ wch: h === 'Particulars' ? 40 : 16 }));
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, a.dataset.tpl === 'ca' ? 'Cash Advances' : 'Liquidations'); XLSX.writeFile(wb, a.dataset.tpl === 'ca' ? 'Cash Advance Import Template.xlsx' : 'Liquidation Import Template.xlsx');
     } catch (err) { toast(err.message || String(err), 'bad'); } }; });
-    $$('[data-imp]').forEach((b) => { b.onclick = () => importRows(b.dataset.imp, { refs, base, allAdv, list, o, accounts }); });
+    $$('[data-imp]').forEach((b) => { b.onclick = () => importRows(b.dataset.imp, { refs, base, allAdv, list, o, accounts, pcf: kd === 'pcf' }); });
     $$('[data-eca]').forEach((b) => { b.onclick = () => editAdv(refs, list.find((a) => a.id === b.dataset.eca), allAdv, liqs, acctOpts, { actx, jrAll, o, code: caCodeOf(exam, refs.lgu[audit.lguId], two ? caKind(list.find((a) => a.id === b.dataset.eca) || {}) : '') }); });
     $$('[data-elq]').forEach((b) => { b.onclick = () => editLiq(refs, liqs.find((l) => l.id === b.dataset.elq), list, outOf, kd === 'pcf'); });
     if (LAST.focus) { const el = $(LAST.focus === 'ca' ? '#ca-check' : '#lq-ref'); if (el) el.focus(); LAST.focus = ''; }
@@ -349,7 +349,7 @@ async function editLiq(refs, l, list, outOf, pcfOnly) {
 
 /* ---------- Import from Excel: cash advance checks, or liquidations ---------- */
 async function importRows(kind, c) {
-  const { refs, base, allAdv, list, o, accounts = [] } = c;
+  const { refs, base, allAdv, list, o, accounts = [], pcf = false } = c;
   const isCa = kind === 'ca';
   let plan = null;
   const read = async (file) => {
@@ -393,13 +393,13 @@ async function importRows(kind, c) {
       } else {
         const ref = String(get(row, 'ref') ?? '').trim();
         if (!ref) { problems.push({ line, why: 'LR No. / Reference is missing.' }); return; }
-        const forTxt = String(get(row, 'for') ?? '').trim();
+        const forTxt = pcf ? '' : String(get(row, 'for') ?? '').trim();   // Petty Cash Fund: no check, first in, first out
         const adv = forTxt ? list.find((a) => !a.rest && key(a.checkNo) && key(a.checkNo) === key(forTxt)) : null;
         // Blank (or "not identified" / "FIFO"): first in, first out.
         const advanceId = adv ? adv.id : /begin/i.test(forTxt) && list.some((a) => a.rest) ? '__beg' : !forTxt || /fifo|not\s*identified|unidentified/i.test(forTxt) ? FIFO : '';
         if (!advanceId) { problems.push({ line, why: `Check No. ${forTxt} is not encoded for this officer.` }); return; }
         const type = /refund/i.test(String(get(row, 'type') ?? '')) ? 'refund' : 'liq';
-        add.push({ type, date, ref, particulars, amount, advanceId, show: `${type === 'refund' ? 'Refund OR ' : ''}${ref} → ${adv ? adv.checkNo : advanceId === FIFO ? 'Not identified (FIFO)' : 'Beginning balance'}` });
+        add.push({ type, date, ref, particulars, amount, advanceId, ...(pcf ? { pcf: true } : {}), show: `${type === 'refund' ? 'Refund OR ' : ''}${ref} → ${adv ? adv.checkNo : advanceId === FIFO ? 'Not identified (FIFO)' : 'Beginning balance'}` });
       }
     });
     return { add, problems };
