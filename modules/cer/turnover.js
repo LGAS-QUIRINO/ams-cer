@@ -39,7 +39,7 @@ export function tovData(f, audit, exam, A, rec) {
   const cnt = A.count;
   const cashOn = cnt ? r2(BILLS.reduce((n, v) => n + v * (parseInt(cnt.bills?.[v], 10) || 0), 0) + (+cnt.coins || 0)) : null;
   const items = cnt ? (cnt.items || []).reduce((n, it) => n + (num(it.allowed ?? it.presented) ?? 0), 0) : null;
-  const books = (A.st || []).map((b) => ({ key: b.key, label: b.label, books: b.balance, inv: b.inv, ca: b.key === 'ca' }));
+  const books = (A.st || []).map((b) => ({ key: b.key, label: b.label, books: b.balance, inv: b.inv, ca: b.key === 'ca' || b.key === 'pcf' }));
   const turned = r2(books.filter((b) => !b.ca).reduce((n, b) => n + (b.inv || 0), 0)), caCash = r2(books.filter((b) => b.ca).reduce((n, b) => n + (b.inv || 0), 0));
   const cash = { counted: !!cnt, cashOn, items: items === null ? null : r2(items), total: cnt ? r2(cashOn + items) : null, books, turned, caCash };
   // II and III. Booklets held now by the outgoing AO (their unused part), and those already transferred by this turnover.

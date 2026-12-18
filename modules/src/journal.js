@@ -59,6 +59,9 @@ export const hasEntry = (c) => (c.lines || []).some((l) => (l.code || l.old) && 
 export const tallies = (c) => !hasAmount(c) || Math.abs(netOf(c) - r2(c.amount)) < 0.005;
 export const caGrossOf = (c) => r2((c.lines || []).filter((l) => CA_CODES.includes(l.code)).reduce((n, l) => n + (+l.gross || 0), 0));
 export const isCa = (c) => !c.cancelled && caGrossOf(c) > 0;
+// A check of the Petty Cash Fund: its Advances lines are all 1-01-01-020 Petty Cash (kept apart from the cash advances).
+export const PCF_CODE = '1-01-01-020';
+export const isPcfCheck = (c) => { const ls = (c.lines || []).filter((l) => CA_CODES.includes(l.code) && (+l.gross || 0)); return ls.length > 0 && ls.every((l) => l.code === PCF_CODE); };
 export const chkNo = (v) => +String(v ?? '').replace(/\D/g, '') || 0;
 
 // The person of a cash advance is the payee. An accountable officer (cer_officers of the office) is matched by name,
@@ -90,10 +93,10 @@ export async function listAdvances(all = false) {
   // CkDJ) keeps its id (its liquidations point at it), with the journal's date, amount and bank account.
   const jrBy = new Map(jrCa.map((c) => [key(c.lguId, c.checkNo), c]));
   const out = typed.map((r) => { const c = !r.data.beg && jrBy.get(key(r.data.lguId, r.data.checkNo));
-    return c ? { ...r, data: { ...r.data, inJournal: true, jrId: c.id, date: c.date || r.data.date, amount: caGrossOf(c) || r.data.amount, acctId: c.acctId || r.data.acctId, particulars: r.data.particulars || c.particulars || '' } }
+    return c ? { ...r, data: { ...r.data, inJournal: true, jrId: c.id, date: c.date || r.data.date, amount: caGrossOf(c) || r.data.amount, acctId: c.acctId || r.data.acctId, particulars: r.data.particulars || c.particulars || '', pcf: isPcfCheck(c) } }
       : jrKeys.has(key(r.data.lguId, r.data.checkNo)) ? { ...r, data: { ...r.data, inJournal: true } } : r; });
   jrCa.filter((c) => !typedKeys.has(key(c.lguId, c.checkNo))).forEach((c) => out.push({ id: `ckdj|${c.id}`,
-    data: { lguId: c.lguId, officerId: c.aoId, person: c.payee || '', date: c.date, checkNo: c.checkNo, particulars: c.particulars || c.payee || '', amount: caGrossOf(c), fromJournal: c.id, acctId: c.acctId } }));
+    data: { lguId: c.lguId, officerId: c.aoId, person: c.payee || '', date: c.date, checkNo: c.checkNo, particulars: c.particulars || c.payee || '', amount: caGrossOf(c), fromJournal: c.id, acctId: c.acctId, pcf: isPcfCheck(c) } }));
   return out;
 }
 // store.list, with the journal's cash advances added to cer_cashadv.

@@ -19,7 +19,7 @@ import { bankFindings } from './banks.js';
 import { loadForms, orIn, cutoffFindings, checkUsage, exportXlsx, FORM_SHORT } from './forms.js';
 import { figuresOf, fundsOf, kindOfForm, repName, tagSameDay, partOk, ctcBegShare, ctcAlloc, depPart, depsBeforeOrs, orInScope } from './collections.js';
 import { booksOf, compute } from './count.js';
-import { afterLast, prevSys, accountsOf, caFund, restFund, begByFund, fundOrder } from './funds.js';
+import { afterLast, prevSys, accountsOf, caFund, restFund, begByFund, fundOrder, hasPcf, caKind, liqKind, BEG_OF, isAdvKey } from './funds.js';
 import { rcdGroups } from '../src/rcd.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -39,6 +39,7 @@ const fmtAmt = (n) => (n < -0.004 ? `(${money(-n)})` : money(n));
 export function endingOf(exam, st, lgu) {
   const out = {}, forms = exam.forms || [], fns = exam.functions || [];
   st.forEach((b) => {
+    if (b.key === 'pcf') { out.pcf = r2(b.balance); return; }
     if (b.key === 'ca') { const k = fns.includes('disbursing') ? 'ca' : fns.includes('special') ? 'sdo' : fns.includes('pettycash') ? 'pcf' : 'ca'; out[k] = r2(b.balance); return; }
     const mine = forms.filter((x) => kindOfForm(lgu, x) === b.kind && partOk(b.part || '', x));
     if (mine.length && fns.includes('collecting')) { mine.forEach((x, i) => { out['col-' + x] = i ? 0 : r2(b.balance); }); return; }
@@ -70,7 +71,7 @@ async function saveEnding(refs, exam, st, lgu, f, countDate) {
 export function fundSplit(A, key) {
   const mv = A.moves[key]; if (!mv) return null;
   // Cash advances: each fund's beginning from its checks (the rest in the fund of the beginning balance).
-  const cf = key === 'ca' ? A.moves.caFunds : null;
+  const cf = isAdvKey(key) ? A.moves['funds|' + key] : null;
   const gf = cf ? '' : mv.gf || '', fu0 = (x) => x.fund || gf;
   const funds = [...new Set([...mv.list.map(fu0), ...(cf ? [...cf.beg].filter(([, v]) => Math.abs(v) > 0.004).map(([k]) => k) : [])])].filter(Boolean);
   if (funds.length < 2) return null;
@@ -89,12 +90,12 @@ export function fundSplit(A, key) {
 // detail per form is in Annex C.1. Same figures: the collection columns' movements put together.
 export function oneColl(A) {
   if (!A || !A.lgu || A.lgu.data.kind === 'barangay') return A;
-  const cs = A.st.filter((x) => x.key !== 'ca'); if (!cs.length) return A;
-  if (cs.length === 1) return { ...A, st: A.st.map((x) => (x.key === 'ca' ? x : { ...x, label: 'Collections' })) };
+  const cs = A.st.filter((x) => !isAdvKey(x.key)); if (!cs.length) return A;
+  if (cs.length === 1) return { ...A, st: A.st.map((x) => (isAdvKey(x.key) ? x : { ...x, label: 'Collections' })) };
   const sum = (k) => (cs.some((x) => x[k] === null || x[k] === undefined) && (k === 'inv' || k === 'sh') ? null : r2(cs.reduce((n, x) => n + (x[k] || 0), 0)));
   const one = { key: 'col-ALL', kind: cs[0].kind, label: 'Collections', beg: sum('beg'), debit: sum('debit'), credit: sum('credit'), balance: sum('balance'), inv: sum('inv'), sh: sum('sh') };
   const mv = { beg: r2(cs.reduce((n, x) => n + A.moves[x.key].beg, 0)), list: cs.flatMap((x) => A.moves[x.key].list).sort((a, b) => a.date.localeCompare(b.date)), gf: A.moves[cs[0].key].gf };
-  return { ...A, st: [one, ...A.st.filter((x) => x.key === 'ca')], moves: { ...A.moves, 'col-ALL': mv } };
+  return { ...A, st: [one, ...A.st.filter((x) => isAdvKey(x.key))], moves: { ...A.moves, 'col-ALL': mv } };
 }
 // Annex C.1 (LGU): the collections of each form, by fund and month, with the deposits and balance of Annex C. The entries are
 // those of the statement (ORs at face, remittances received), each with its form; dates before the last cash exam on the
@@ -102,7 +103,7 @@ export function oneColl(A) {
 const C1_NAME = { af51: 'AF 51', af51b: 'AF 51', af52: 'AF 52', af53: 'AF 53', af54: 'AF 54', cash: 'Cash Ticket', cashbn: 'Cash Ticket', ctci: 'CTC – Individual', ctcc: 'CTC – Corporation', rem: 'Remittances received' };
 export const c1Name = (k) => C1_NAME[k] || k.toUpperCase();
 export function soaForms(A) {
-  const A1 = oneColl(A), x = A1.st.find((y) => y.key !== 'ca'); if (!x) return null;
+  const A1 = oneColl(A), x = A1.st.find((y) => !isAdvKey(y.key)); if (!x) return null;
   const from = A.from, to = A.to, inS = (d) => !from || d >= from, at = (d) => (from && d < from ? from : d), fk = (k) => (k === 'af51b' ? 'af51' : k === 'cash' ? 'cashbn' : k);
   const ents = [];
   Object.values(A.fig.chains).filter((c) => c.kind !== 'SCR' || A1.st.some((y) => y.kind === 'SCR')).forEach((c) => [...c.figs, c.pend].forEach((g) => {
@@ -150,15 +151,18 @@ export function accountability(refs, f, audit, exam, advs, liqs, counts) {
   books.forEach((b) => {
     const m = [];
     let beg = 0;
-    if (b.key === 'ca') {
-      beg = BEG_CA.reduce((n, k) => n + (+(bal[k]?.amount) || 0), 0);
+    if (isAdvKey(b.key)) {
+      // Disbursing and Petty Cash Custodian: Cash Advance and Petty Cash Fund apart, each its checks, liquidations and beginning.
+      const kd = hasPcf(exam) ? b.key : '', allA = advs.filter((a) => a.officerId === o.id);
+      const okA = (a) => !kd || caKind(a) === kd, okL = (l) => !kd || liqKind(l, allA) === kd;
+      beg = (kd ? BEG_OF[kd] : BEG_CA).reduce((n, k) => n + (+(bal[k]?.amount) || 0), 0);
       // Each movement with its fund (the check's: chosen, or from the check No.; a liquidation: its check's; not identified, or
       // against the beginning: the fund of the beginning balance), for Annex D per fund.
       const fx = { booklets: f.booklets || [], accounts: accountsOf(f.settings, audit.lguId), jr: f.ckdj || [] };
-      const mineA = advs.filter((a) => a.officerId === o.id);
-      advs.filter((a) => a.officerId === o.id && !a.beg && caIn(a.date)).forEach((a) => m.push({ date: a.date, debit: +a.amount || 0, credit: 0, fund: caFund(a, fx) }));
-      liqs.filter((l) => l.officerId === o.id && liqIn(l)).forEach((l) => { const a = mineA.find((x) => x.id === l.advanceId); m.push({ date: l.date, debit: 0, credit: +l.amount || 0, fund: a ? caFund(a, fx) : restFund(exam, fx) }); });
-      moves.caFunds = { beg: begByFund(exam, advs, fx, r2(beg), liqs), order: fundOrder(fx) };
+      const mineA = allA;
+      advs.filter((a) => a.officerId === o.id && !a.beg && caIn(a.date) && okA(a)).forEach((a) => m.push({ date: a.date, debit: +a.amount || 0, credit: 0, fund: caFund(a, fx) }));
+      liqs.filter((l) => l.officerId === o.id && liqIn(l) && okL(l)).forEach((l) => { const a = mineA.find((x) => x.id === l.advanceId); m.push({ date: l.date, debit: 0, credit: +l.amount || 0, fund: a ? caFund(a, fx) : restFund(exam, fx) }); });
+      moves['funds|' + b.key] = { beg: begByFund(exam, advs.filter((a) => a.officerId !== o.id || okA(a)), fx, r2(beg), liqs.filter((l) => l.officerId !== o.id || okL(l))), order: fundOrder(fx) };
     } else {
       const kind = b.kind, part = b.part || '', bs = ctcBegShare(bal);
       // Beginning: the collection balances in Audit Setup of the forms that go to this report type (LGU: CTC apart from AF 51).
@@ -322,12 +326,17 @@ export async function verifyView(ctx) {
   });
   const mineAdv = advs.filter((a) => a.officerId === o.id && (!a.beg || a.begExamId === exam.id));
   // Liquidations with no check identified: first in, first out (the beginning not itemized first, then by check date).
-  const begRest = r2(BEG_CA.reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0) - mineAdv.filter((a) => a.beg).reduce((n, a) => n + (+a.amount || 0), 0));
-  const SL = fifoSplit(liqs.filter((x) => x.officerId === o.id && (x.date <= to || x.countAnyway)), [...(begRest > 0.004 ? [{ id: '__beg', rest: true, date: exam.lastExamDate || '', amount: begRest }] : []), ...mineAdv]);
+  // Disbursing and Petty Cash Custodian: each kind its own first in, first out (a replenishment never goes to a cash advance).
+  const SL = [];
+  (hasPcf(exam) ? ['ca', 'pcf'] : ['']).forEach((kd) => {
+    const advK = mineAdv.filter((a) => !kd || caKind(a) === kd);
+    const begRest = r2((kd ? BEG_OF[kd] : BEG_CA).reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0) - advK.filter((a) => a.beg).reduce((n, a) => n + (+a.amount || 0), 0));
+    SL.push(...fifoSplit(liqs.filter((x) => x.officerId === o.id && (x.date <= to || x.countAnyway) && (!kd || liqKind(x, mineAdv) === kd)), [...(begRest > 0.004 ? [{ id: '__beg' + kd, rest: true, date: exam.lastExamDate || '', amount: begRest }] : []), ...advK]));
+  });
   mineAdv.forEach((a) => {
     const mine = SL.filter((x) => x.advanceId === a.id), ff = mine.some((x) => x.fifo) ? ' (first in, first out, not yet matched)' : '';
     const l = r2(mine.reduce((n, x) => n + (+x.amount || 0), 0)); const left = r2((+a.amount || 0) - l);
-    if (a.date <= to && left > 0.004) add(`ca|${a.id}`, 'Cash Advances', `Check No. ${a.checkNo} (₱${money(a.amount)}${a.particulars ? ', ' + a.particulars : ''}) has ₱${money(left)} unliquidated at the count${ff}.`, '#/cer/advances',
+    if (a.date <= to && left > 0.004) add(`ca|${a.id}`, 'Cash Advances', `${hasPcf(exam) && caKind(a) === 'pcf' ? 'Petty Cash Fund: ' : ''}Check No. ${a.checkNo} (₱${money(a.amount)}${a.particulars ? ', ' + a.particulars : ''}) has ₱${money(left)} unliquidated at the count${ff}.`, '#/cer/advances',
       'ca', [esc(a.checkNo || '—'), esc(fmtDate(a.date)), esc(a.particulars || ''), money(a.amount), money(left), `<span class="pill p-flag">${Math.max(0, days(a.date, to))}</span>`], left);
     if (left < -0.004) add(`caover|${a.id}`, 'Cash Advances', `Check No. ${a.checkNo} is over-liquidated by ₱${money(-left)}${ff}.`, '#/cer/advances', 'caover', [esc(a.checkNo || '—'), esc(fmtDate(a.date)), money(a.amount), money(-left)], -left);
   });
@@ -398,11 +407,11 @@ export async function verifyView(ctx) {
     const run = Object.fromEntries(books.map((b) => [b.key, moves[b.key].beg]));
     keys.forEach((m) => months.push({ m, cols: books.map((b) => { const ls = moves[b.key].list.filter((x) => x.date.startsWith(m)); const d = r2(ls.reduce((n, x) => n + x.debit, 0)), c = r2(ls.reduce((n, x) => n + x.credit, 0)); run[b.key] = r2(run[b.key] + d - c); return { d, c, b: run[b.key] }; }) }));
   }
-  const crLabel = (b) => (b.key === 'ca' ? 'Liquidations and refunds' : b.kind === 'SCR' ? 'Remittances to MTO' : 'Deposits');
-  const drLabel = (b) => (b.key === 'ca' ? 'Cash advances (checks)' : 'Collections (ORs encoded)');
+  const crLabel = (b) => (b.key === 'pcf' ? 'Replenishments / liquidations' : b.key === 'ca' ? 'Liquidations and refunds' : b.kind === 'SCR' ? 'Remittances to MTO' : 'Deposits');
+  const drLabel = (b) => (b.key === 'pcf' ? 'Petty cash fund (checks)' : b.key === 'ca' ? 'Cash advances (checks)' : 'Collections (ORs encoded)');
   const statement = !books.length ? '<div class="cd-info">This officer has no collecting or cash advance accountability in Audit Setup.</div>'
     : UI.view === 'month' ? `<div class="af-tbl"><table class="af-reg vf-tbl"><thead><tr><th scope="col" rowspan="2">Month</th>${books.map((b) => `<th scope="colgroup" colspan="3" class="r vf-grp">${esc(b.label)}</th>`).join('')}</tr>
-        <tr>${books.map((b) => `<th scope="col" class="r vf-grp">${b.key === 'ca' ? 'Cash Adv.' : 'Collections'}</th><th scope="col" class="r">${b.key === 'ca' ? 'Liquidations' : b.kind === 'SCR' ? 'Remittances' : 'Deposits'}</th><th scope="col" class="r">Balance</th>`).join('')}</tr></thead>
+        <tr>${books.map((b) => `<th scope="col" class="r vf-grp">${b.key === 'pcf' ? 'Petty Cash' : b.key === 'ca' ? 'Cash Adv.' : 'Collections'}</th><th scope="col" class="r">${b.key === 'pcf' ? 'Replenishments' : b.key === 'ca' ? 'Liquidations' : b.kind === 'SCR' ? 'Remittances' : 'Deposits'}</th><th scope="col" class="r">Balance</th>`).join('')}</tr></thead>
         <tbody><tr class="cc-sec"><td>Balance, ${esc(fmtDate(from) || 'last exam')}</td>${books.map((b) => `<td class="vf-grp"></td><td></td><td class="r">${money(moves[b.key].beg)}</td>`).join('')}</tr>
         ${months.map((m) => `<tr><td>${MONTHS[+m.m.slice(5) - 1]} ${m.m.slice(0, 4)}</td>${m.cols.map((c) => `<td class="r vf-grp">${money(c.d)}</td><td class="r">${money(c.c)}</td><td class="r">${fmtAmt(c.b)}</td>`).join('')}</tr>`).join('')}
         <tr class="cc-tot"><td>Total</td>${st.map((x) => `<td class="r vf-grp">${money(x.debit)}</td><td class="r">${money(x.credit)}</td><td class="r">${fmtAmt(x.balance)}</td>`).join('')}</tr></tbody></table></div>`

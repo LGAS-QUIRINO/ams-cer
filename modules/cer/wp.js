@@ -9,7 +9,7 @@ import { store } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { by, fmtDate, money, num } from './cer.js';
 import { kindOfForm, depRefText, partOk, ctcBegShare, ctcAlloc, depPart, repName, depsBeforeOrs, partOf, bnLineText, formOfSer } from './collections.js';
-import { accountsOf, caFund, begByFund, restFund, fundOrder } from './funds.js';
+import { accountsOf, caFund, begByFund, restFund, fundOrder, hasPcf, caKind, liqKind } from './funds.js';
 import { saafRows, unusedFormsOf, notPresentedOf, countRanges, FORM_SHORT, faceOf } from './forms.js';
 import { fundSplit, oneColl, soaForms, c1Name } from './verify.js';
 import { bankReconSets } from './banks.js';
@@ -17,7 +17,7 @@ import { bankReconSets } from './banks.js';
 const r2 = (n) => Math.round(n * 100) / 100;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const BILLS = [1000, 500, 200, 100, 50, 20];
-export const WP = { a1a: 'Annex A.1a', a1b: 'Annex A.1b', a2a: 'Annex A.2a', a1ad: 'Working paper: collections and deposits by date', a1bd: 'Working paper: CTC, collections and remittances by date' };
+export const WP = { a1a: 'Annex A.1a', a1b: 'Annex A.1b', a2a: 'Annex A.2a', a2p: 'Annex A.2b', a1ad: 'Working paper: collections and deposits by date', a1bd: 'Working paper: CTC, collections and remittances by date' };
 // The by-date papers (after the annexes) are the same lines, and the same Per CashBook edits, as Annex A.1a / A.1b per RCD.
 export const wpBase = (p) => ({ a1ad: 'a1a', a1bd: 'a1b' })[p] || p;
 export const wpPerRcd = (p) => p === 'a1a' || p === 'a1b';
@@ -30,6 +30,7 @@ export const isCtcKey = (k) => k === 'col-SCR' || k === 'col-CTC';
 export const lguOneBook = (A) => !!(A.lgu && A.lgu.data.kind !== 'barangay' && A.books.some((b) => b.key === 'col-RCD') && A.books.some((b) => b.key === 'col-CTC'));
 export function wpBook(A, paper) {
   if (paper === 'a2a') return A.books.find((b) => b.key === 'ca') || null;
+  if (paper === 'a2p') return A.books.find((b) => b.key === 'pcf') || null;   // Petty Cash Fund kept apart (Annex A.2b)
   if (paper === 'a1b') return lguOneBook(A) ? null : A.books.find((b) => isCtcKey(b.key)) || null;
   const b = A.books.find((x) => x.key === 'col-SCD' || x.key === 'col-RCD') || null;
   return b && lguOneBook(A) ? { ...b, part: '', both: ['col-RCD', 'col-CTC'] } : b;
@@ -59,10 +60,13 @@ export function wpLines(c, paper, ver) {
   const o = exam.o, lgu = A.lgu, inScope = A.inScope, orOk = A.orOk;
   const book = wpBook(A, paper); if (!book) return null;
   const lines = [];
-  if (paper === 'a2a') {
+  const isAdvP = paper === 'a2a' || paper === 'a2p';
+  // Disbursing and Petty Cash Custodian: A.2a the cash advances, A.2b the Petty Cash Fund.
+  const kOk = (x) => !hasPcf(exam) || caKind(x) === book.key, lOk = (l) => !hasPcf(exam) || liqKind(l, advs.filter((a) => a.officerId === o.id)) === book.key;
+  if (isAdvP) {
     const mine = advs.filter((a) => a.officerId === o.id);
-    mine.filter((a) => !a.beg && inScope(a.date)).forEach((a) => lines.push({ key: `ca|${a.id}`, date: a.date, part: a.particulars || '', no: a.checkNo || '', d: +a.amount || 0, c: 0, ord: 0 }));
-    liqs.filter((l) => l.officerId === o.id && A.liqIn(l)).forEach((l) => {
+    mine.filter((a) => !a.beg && inScope(a.date) && kOk(a)).forEach((a) => lines.push({ key: `ca|${a.id}`, date: a.date, part: a.particulars || '', no: a.checkNo || '', d: +a.amount || 0, c: 0, ord: 0 }));
+    liqs.filter((l) => l.officerId === o.id && A.liqIn(l) && lOk(l)).forEach((l) => {
       const a = mine.find((x) => x.id === l.advanceId);
       const part = [l.type === 'refund' ? (l.deposited ? `Refund deposited, ${/^\s*DS\b/i.test(l.ref || '') ? l.ref : `DS ${l.ref}`}` : `Refund, OR No. ${l.ref}`) : l.ref, l.particulars, a ? `check No. ${a.checkNo}` : l.advanceId === '__beg' ? 'beginning balance' : l.advanceId === '__fifo' ? 'check not identified (first in, first out)' : ''].filter(Boolean).join(' · ');
       lines.push({ key: `lq|${l.id}`, date: l.date, part, no: '', d: 0, c: +l.amount || 0, ord: 1 });
@@ -119,10 +123,10 @@ export function wpLines(c, paper, ver) {
   const sum = (k) => r2(lines.reduce((n, l) => n + l[k], 0));
   // Cash advances: grouped by fund (the fund of each check's checkbook), each with its own beginning and running balance.
   let groups = null;
-  if (paper === 'a2a') {
+  if (isAdvP) {
     const fx = { booklets: f.booklets, accounts: accountsOf(f.settings, A.lgu.id), jr: f.ckdj };
     const mine = advs.filter((a) => a.officerId === o.id);
-    const begs = begByFund(exam, advs, fx, beg, liqs);
+    const begs = A.moves['funds|' + book.key]?.beg || begByFund(exam, advs, fx, beg, liqs);
     const fundOfLine = (l) => { if (l.key.startsWith('ca|')) return caFund(mine.find((a) => `ca|${a.id}` === l.key) || {}, fx);
       const lq = liqs.find((x) => `lq|${x.id}` === l.key); const a = lq && mine.find((x) => x.id === lq.advanceId);
       return a ? caFund(a, fx) : restFund(exam, fx); };
@@ -143,7 +147,7 @@ export function wpLines(c, paper, ver) {
 // Balance per Cash Book: from the working paper's Per CashBook, its reconciling items are the working paper's differences.
 export function rsaOf(c, which, ver) {
   const { A } = c;
-  const paper = which === 'E' ? 'a1a' : which === 'F' ? 'a1b' : 'a2a';
+  const paper = which === 'E' ? 'a1a' : which === 'F' ? 'a1b' : which === 'G.1' ? 'a2p' : 'a2a';
   const w = wpLines(c, paper, ver); if (!w) return null;
   const n = (v) => (v === null || v === undefined || v === '' ? null : +v);
   const keys = w.book.both || [w.book.key];
@@ -153,7 +157,7 @@ export function rsaOf(c, which, ver) {
     : ver?.recon?.[w.book.key] || {};
   const books = n(rc.cashbook), uBeg = n(rc.unrecBeg) || 0, uDr = n(rc.unrecDebit) || 0, uCr = n(rc.unrecCredit) || 0;
   const dr = r2(w.lines.reduce((s, l) => s + (l.d - l.cd), 0)), cr = r2(w.lines.reduce((s, l) => s + (l.c - l.cc), 0));
-  return { which, paper, label: which === 'E' ? (w.book.both ? 'Collections' : w.book.kind === 'RCD' ? 'Official Receipts' : 'Official Receipt (AF 51)') : which === 'F' ? 'CTC' : 'Cash Advances', key: w.book.key,
+  return { which, paper, label: which === 'E' ? (w.book.both ? 'Collections' : w.book.kind === 'RCD' ? 'Official Receipts' : 'Official Receipt (AF 51)') : which === 'F' ? 'CTC' : which === 'G.1' ? 'Petty Cash Fund' : 'Cash Advances', key: w.book.key,
     sa: st.balance, books, uBeg, uDr, uCr: -uCr, adjBooks: books === null ? null : r2(books + uBeg + uDr - uCr),
     cb: w.endCb, cbDr: dr, cbCr: -cr, adjCb: r2(w.endCb + dr - cr) };
 }
@@ -177,7 +181,7 @@ export function wpBlocks(w) {
   });
   return blocks;
 }
-const wpTitles = (paper, w) => (paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
+const wpTitles = (paper, w) => (paper === 'a2p' ? ['DETAILED STATEMENT OF PETTY CASH FUND AND REPLENISHMENTS', 'Petty Cash Fund', 'Check No.', 'Petty Cash Fund', 'Replenishments'] : paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
   : paper === 'a1b' ? (w?.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
     : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', w?.book?.both ? 'COLLECTIONS' : 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits']);
 function wpRcdHtml(c, paper, w, edit) {
@@ -211,10 +215,10 @@ export function wpHtml(c, view, ver, edit) {
   const paper = wpBase(view), w = wpLines(c, paper, ver);
   if (w && wpPerRcd(view) && !w.groups) return wpRcdHtml(c, paper, w, edit);
   const { A, agency, station, prep, rev, sign } = c;
-  const title = paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
+  const title = paper === 'a2p' ? ['DETAILED STATEMENT OF PETTY CASH FUND AND REPLENISHMENTS', 'Petty Cash Fund', 'Check No.', 'Petty Cash Fund', 'Replenishments'] : paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'Cash Advances', 'Check No.', 'Cash Advances', 'Liquidations']
     : paper === 'a1b' ? (w?.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
       : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', w?.book?.both ? 'COLLECTIONS' : 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits'];
-  if (!w) return `<div class="rp-page"><p class="c">${paper === 'a2a' ? 'No cash advance accountability for this officer.' : paper === 'a1b' ? 'No CTC collections for this officer.' : 'No collection accountability for this officer.'}</p></div>`;
+  if (!w) return `<div class="rp-page"><p class="c">${paper === 'a2p' ? 'No Petty Cash Fund kept apart for this officer (only when the officer is both Disbursing and Petty Cash Custodian).' : paper === 'a2a' ? 'No cash advance accountability for this officer.' : paper === 'a1b' ? 'No CTC collections for this officer.' : 'No collection accountability for this officer.'}</p></div>`;
   // The Liquidating Officer's working paper: OR No. as From and To (Cash Ticket (Booklet No.): "BN. 98" across both).
   const lo = !!w.lo, E = lo ? '<td></td><td></td>' : '<td></td>';
   const noTd = (l) => (!lo ? `<td class="mono">${esc(l.no)}</td>` : l.bn ? `<td class="mono c" colspan="2">${esc(l.bn)}</td>` : `<td class="mono">${esc(l.from ?? l.no ?? '')}</td><td class="mono">${esc(l.to || '')}</td>`);
@@ -234,11 +238,12 @@ export function wpHtml(c, view, ver, edit) {
 }
 export function rsaHtml(c, ver) {
   const { A, agency, station, prep, rev, sign } = c;
-  const list = ['E', 'F', 'G'].map((x) => rsaOf(c, x, ver)).filter(Boolean);
+  const list = ['E', 'F', 'G', 'G.1'].map((x) => rsaOf(c, x, ver)).filter(Boolean);
   if (!list.length) return '<div class="rp-page"><p class="c">No accountability for this officer.</p></div>';
   const row = (lbl, v, ind) => `<tr><td${ind ? ' class="rp-ind"' : ''}>${lbl}</td><td class="r">${v === null ? '' : amt(v)}</td></tr>`;
   return list.map((r, i) => {
-    const isCa = r.which === 'G', isCol = r.which === 'E';
+    const isCa = r.which === 'G' || r.which === 'G.1', isCol = r.which === 'E', isP = r.which === 'G.1';
+    const uCa = isP ? 'Unrecorded Petty Cash Fund checks' : 'Unrecorded Cash Advances', uLq = isP ? 'Unrecorded Replenishments' : 'Unrecorded Liquidations';
     return `${i ? '<div class="rp-break"></div>' : ''}<div class="rp-page"><div class="rp-top"><span></span><span class="r"><b>ANNEX ${r.which}</b></span></div>
       <p class="c">Republic of the Philippines<br><b>${esc(agency)}</b><br>${esc(station)}</p><p class="c"><b>${esc(c.o.name)}</b><br>${esc(c.o.designation || '')}</p>
       <h2 class="rp-title">Reconciliation Statement of Accountability</h2><p class="c"><b>${r.label}</b><br>${esc(fmtDate(A.to))}</p>
@@ -247,12 +252,12 @@ export function rsaHtml(c, ver) {
         <tr><td colspan="2">&nbsp;</td></tr>
         ${row(`Balance per books${isCa ? ', Certified by Accountant' : ''}, ${esc(fmtDate(A.to))}`, r.books)}
         <tr><td colspan="2">Add (Deduct): Reconciling Items</td></tr>
-        ${row('Unrecorded beginning balance', r.uBeg, true)}${row(isCa ? 'Unrecorded Cash Advances' : isCol ? 'Undeposited Collections' : 'Unrecorded Collections', r.uDr, true)}${row(isCa ? 'Unrecorded Liquidations' : 'Unrecorded Deposits/Remittances', r.uCr, true)}
+        ${row('Unrecorded beginning balance', r.uBeg, true)}${row(isCa ? uCa : isCol ? 'Undeposited Collections' : 'Unrecorded Collections', r.uDr, true)}${row(isCa ? uLq : 'Unrecorded Deposits/Remittances', r.uCr, true)}
         <tr class="tot"><td>Adjusted balance of accountability</td><td class="r">${r.adjBooks === null ? '' : amt(r.adjBooks)}</td></tr>
         <tr><td colspan="2">&nbsp;</td></tr>
         ${row(`Balance per Cash Book, ${esc(fmtDate(A.to))}`, r.cb)}
         <tr><td colspan="2">Add (Deduct): Reconciling Items</td></tr>
-        ${row(isCa ? 'Unrecorded Cash Advances' : 'Unrecorded Collections', r.cbDr, true)}${row(isCa ? 'Unrecorded Liquidations' : 'Unrecorded Deposits', r.cbCr, true)}
+        ${row(isCa ? uCa : 'Unrecorded Collections', r.cbDr, true)}${row(isCa ? uLq : 'Unrecorded Deposits', r.cbCr, true)}
         <tr class="tot"><td>Adjusted balance of accountability</td><td class="r">${amt(r.adjCb)}</td></tr></tbody></table>
       <div class="rp-signs">${sign('Prepared by', prep)}${sign('Reviewed by', rev)}</div></div>`;
   }).join('');
@@ -552,21 +557,37 @@ export async function downloadReport(c, ver) {
   set(ws, `A${R(64)}`, o.name); set(ws, `X${R(64)}`, des); set(ws, `AM${R(64)}`, agency);
   // GF 74-A back: columns AF51 / CTC / Cash Advance (LGU: Collections)
   ws = wb.getWorksheet('GF-74A Back');
-  const colOf = (k) => (k === 'ca' ? 'AE' : isCtcKey(k) ? 'T' : 'M');
-  // LGU: all collections in one column (AF 51, CTC and the rest together), as in Annex C.
+  // A Petty Cash Fund apart from the cash advances (officer Disbursing and Petty Cash Custodian): its own column, rows Annex D.1.
+  // Collections | Cash Advance | Petty Cash Fund; with a CTC column too, the CTC space is split in two (T:X CTC, Y:AD Cash Advance).
   const stB = oneColl(A).st, oneB = stB !== A.st;
+  const pcfS = stB.find((x) => x.key === 'pcf'), ctcOn = stB.some((x) => isCtcKey(x.key));
+  if (pcfS && ctcOn) for (let rr = 2; rr <= 39; rr++) {
+    const m = ws.model.merges.find((g) => g.startsWith(`T${rr}:`)); if (!m) continue;
+    const r2nd = +m.split(':')[1].replace(/\D/g, ''); ws.unMergeCells(m);
+    ws.mergeCells(`T${rr}:X${r2nd}`); ws.mergeCells(`Y${rr}:AD${r2nd}`);
+    ws.getCell(`Y${rr}`).style = JSON.parse(JSON.stringify(ws.getCell(`T${rr}`).style || {}));
+  }
+  if (pcfS) { ws.getColumn('U').width = 9; ws.getColumn('Z').width = 9; }   // the narrow T:AD space made wide enough for amounts
+  const caCol = pcfS ? (ctcOn ? 'Y' : 'T') : 'AE';
+  const colOf = (k) => (k === 'pcf' ? 'AE' : k === 'ca' ? caCol : isCtcKey(k) ? 'T' : 'M');
+  // LGU: all collections in one column (AF 51, CTC and the rest together), as in Annex C.
   const lbl = { M: oneB || A.st.some((x) => x.key === 'col-RCD' && !x.part) ? 'Collections' : 'AF51', T: oneB ? '' : 'CTC', AE: 'Cash Advance' };
-  set(ws, 'M2', lbl.M); set(ws, 'T2', lbl.T); set(ws, 'AE2', lbl.AE); set(ws, 'A4', fmtDate(A.from));
+  if (pcfS) { lbl.AE = 'Petty Cash Fund'; if (ctcOn) lbl.Y = 'Cash Advance'; else lbl.T = 'Cash Advance';
+    set(ws, 'A9', 'Annex D.1'); set(ws, 'A26', 'Annex D.1');
+    ['A9', 'A26'].forEach((k) => { ws.getCell(k).style = JSON.parse(JSON.stringify(ws.getCell(k === 'A9' ? 'A8' : 'A25').style || {})); }); }
+  Object.entries(lbl).forEach(([k, v]) => set(ws, `${k}2`, v)); set(ws, 'A4', fmtDate(A.from));
   const tot = { beg: 0, d: 0, c: 0, bal: 0, inv: 0, sh: 0 };
   stB.forEach((x) => {
-    const col = colOf(x.key), isCa = x.key === 'ca';
-    set(ws, `${col}3`, x.beg); set(ws, `${col}${isCa ? 8 : 7}`, x.debit); set(ws, `${col}20`, x.debit); set(ws, `${col}${isCa ? 25 : 24}`, x.credit); set(ws, `${col}34`, x.credit);
+    const col = colOf(x.key), dRow = x.key === 'pcf' ? 9 : x.key === 'ca' ? 8 : 7, cRow = x.key === 'pcf' ? 26 : x.key === 'ca' ? 25 : 24;
+    set(ws, `${col}3`, x.beg); set(ws, `${col}${dRow}`, x.debit); set(ws, `${col}20`, x.debit); set(ws, `${col}${cRow}`, x.credit); set(ws, `${col}34`, x.credit);
     set(ws, `${col}36`, x.balance); set(ws, `${col}37`, x.inv); set(ws, `${col}39`, x.sh);
     tot.beg += x.beg; tot.d += x.debit; tot.c += x.credit; tot.bal += x.balance; tot.inv += x.inv || 0; tot.sh += x.sh || 0;
   });
-  const colD = r2(A.st.filter((x) => x.key !== 'ca').reduce((s, x) => s + x.debit, 0)), colC = r2(A.st.filter((x) => x.key !== 'ca').reduce((s, x) => s + x.credit, 0));
+  const isAdv = (x) => x.key === 'ca' || x.key === 'pcf';
+  const colD = r2(A.st.filter((x) => !isAdv(x)).reduce((s, x) => s + x.debit, 0)), colC = r2(A.st.filter((x) => !isAdv(x)).reduce((s, x) => s + x.credit, 0));
   const caS = A.st.find((x) => x.key === 'ca');
   set(ws, 'AL3', r2(tot.beg)); set(ws, 'AL7', colD); set(ws, 'AL8', caS ? caS.debit : 0); set(ws, 'AL20', r2(tot.d)); set(ws, 'AL24', colC); set(ws, 'AL25', caS ? caS.credit : 0); set(ws, 'AL34', r2(tot.c));
+  if (pcfS) { set(ws, 'AL9', pcfS.debit); set(ws, 'AL26', pcfS.credit); }
   set(ws, 'AL36', r2(tot.bal)); set(ws, 'AL37', A.inv ? r2(tot.inv) : null); set(ws, 'AL39', A.inv ? r2(tot.sh) : null);
   const words = (await import('./reports.js')).inWords(r2(tot.bal));
   set(ws, 'AE42', agency); set(ws, 'R44', fmtDate(audit.countDate)); set(ws, 'E45', words); set(ws, 'AI46', r2(tot.bal));
@@ -635,7 +656,7 @@ export async function downloadReport(c, ver) {
   const preOf1 = (k) => { const ls = A1.moves[k].list.filter((y) => !inS(y)); return { d: r2(ls.reduce((s2, y) => s2 + y.debit, 0)), c: r2(ls.reduce((s2, y) => s2 + y.credit, 0)) }; };
   const months1 = (keys) => [...new Set(keys.flatMap((k) => A1.moves[k].list.filter(inS).map((m) => m.date.slice(0, 7))))].sort();
   const mSum1 = (k, m) => { const ls = A1.moves[k].list.filter((y) => y.date.startsWith(m) && inS(y)); return { d: r2(ls.reduce((s2, y) => s2 + y.debit, 0)), c: r2(ls.reduce((s2, y) => s2 + y.credit, 0)) }; };
-  const colBooks = A1.st.filter((x) => x.key !== 'ca');
+  const colBooks = A1.st.filter((x) => x.key !== 'ca' && x.key !== 'pcf');
   ws = wb.getWorksheet('Accountability-CDR');
   if (!colBooks.length) wb.removeWorksheet(ws.id);
   else {
@@ -733,13 +754,16 @@ export async function downloadReport(c, ver) {
       wide.filter((mm) => mm.left <= 6).forEach((mm) => ws.mergeCells(mm.top, mm.left, mm.bottom, 6));
     }
   }
-  ws = wb.getWorksheet('Accountability-CA');
-  if (!caS) wb.removeWorksheet(ws.id);
-  else {
+  // Annex D (cash advances) and, kept apart, Annex D.1 (Petty Cash Fund): the same form, one sheet each.
+  const pcfS2 = A.st.find((x) => x.key === 'pcf');
+  const caTpl = wb.getWorksheet('Accountability-CA');
+  if (pcfS2) { const w3 = wb.addWorksheet('Accountability-PCF'); w3.model = { ...caTpl.model, name: 'Accountability-PCF', id: w3.id }; w3.orderNo = caTpl.orderNo + 0.5; copyMerges(caTpl, w3); }
+  const fillCa = (ws, key, caS) => {
     heads(ws);
+
     // Two or more funds (the funds of the checks): one section per fund, each with its beginning, months and balance, then the
     // total of all funds; rows added past the form's, as in Annex C. One fund: as before.
-    const fsCa = fundSplit(A, 'ca');
+    const fsCa = fundSplit(A, key);
     if (fsCa) {
       const need = fsCa.reduce((n, g) => n + g.lines.length + 3, 0), X = Math.max(0, need - 37);
       Object.values(ws._merges || {}).map((m) => ({ ...(m.model || m) })).filter((mm) => mm.top >= 13 && mm.top <= 49).forEach((mm) => ws.unMergeCells(mm.top, mm.left, mm.bottom, mm.right));
@@ -766,19 +790,23 @@ export async function downloadReport(c, ver) {
       set(ws, `B${R(56)}`, prep.name); set(ws, `B${R(57)}`, prep.pos); set(ws, `B${R(58)}`, prep.des); set(ws, `E${R(56)}`, rev.name); set(ws, `E${R(57)}`, rev.pos); set(ws, `E${R(58)}`, rev.des);
       ws.pageSetup.printArea = `B1:F${R(58)}`; if (X > 20) { ws.pageSetup.fitToPage = true; ws.pageSetup.fitToWidth = 1; ws.pageSetup.fitToHeight = 0; }
     } else {
-    const p0 = preOf('ca'); let run = r2(caS.beg + p0.d - p0.c);
+    const p0 = preOf(key); let run = r2(caS.beg + p0.d - p0.c);
     set(ws, 'C13', fmtDate(A.from)); if (p0.d) set(ws, 'D13', p0.d); if (p0.c) set(ws, 'E13', p0.c); set(ws, 'F13', run);
     let rr = 14;
-    months(['ca']).slice(0, 36).forEach((m) => { const a = mSum('ca', m); run = r2(run + a.d - a.c); set(ws, `B${rr}`, mLabel(m)); set(ws, `D${rr}`, a.d); set(ws, `E${rr}`, a.c); set(ws, `F${rr}`, run); rr++; });
+    months([key]).slice(0, 36).forEach((m) => { const a = mSum(key, m); run = r2(run + a.d - a.c); set(ws, `B${rr}`, mLabel(m)); set(ws, `D${rr}`, a.d); set(ws, `E${rr}`, a.c); set(ws, `F${rr}`, run); rr++; });
     hideRows(ws, rr, 49);
     set(ws, 'C50', fmtDate(A.to)); set(ws, 'D50', caS.debit); set(ws, 'E50', caS.credit); set(ws, 'F50', caS.balance);
     set(ws, 'B56', prep.name); set(ws, 'B57', prep.pos); set(ws, 'B58', prep.des); set(ws, 'E56', rev.name); set(ws, 'E57', rev.pos); set(ws, 'E58', rev.des);
     }
-  }
+  };
+  if (!caS) wb.removeWorksheet(caTpl.id); else fillCa(caTpl, 'ca', caS);
+  if (pcfS2) { const w3 = wb.getWorksheet('Accountability-PCF'); set(w3, 'F1', 'ANNEX D.1'); set(w3, 'B9', 'Statement of Accountability - Petty Cash Fund'); set(w3, 'D12', 'Petty Cash Fund'); set(w3, 'E12', 'Replenishments'); fillCa(w3, 'pcf', pcfS2); }
   // Annex E, F, G
-  [['E', 'RSA_AF51', 33], ['F', 'RSA_CTC', 34], ['G', 'RSA_CA', 34]].forEach(([which, name, sig]) => {
+  if (rsaOf(c, 'G.1', ver)) { const t = wb.getWorksheet('RSA_CA'), w3 = wb.addWorksheet('RSA_PCF'); w3.model = { ...t.model, name: 'RSA_PCF', id: w3.id }; w3.orderNo = t.orderNo + 0.5; copyMerges(t, w3);
+    set(w3, 'F1', 'ANNEX G.1'); set(w3, 'A10', 'Petty Cash Fund'); set(w3, 'B18', 'Unrecorded Petty Cash Fund checks'); set(w3, 'B19', 'Unrecorded Replenishments'); set(w3, 'B25', 'Unrecorded Petty Cash Fund checks'); set(w3, 'B26', 'Unrecorded Replenishments'); }
+  [['E', 'RSA_AF51', 33], ['F', 'RSA_CTC', 34], ['G', 'RSA_CA', 34], ['G.1', 'RSA_PCF', 34]].forEach(([which, name, sig]) => {
     const w2 = wb.getWorksheet(name); const x = rsaOf(c, which, ver);
-    if (!x) { wb.removeWorksheet(w2.id); return; }
+    if (!x) { if (w2) wb.removeWorksheet(w2.id); return; }
     set(w2, 'A3', agency); set(w2, 'A4', station); set(w2, 'A6', o.name); set(w2, 'A7', des); set(w2, 'A11', fmtDate(A.to));
     set(w2, 'D13', fmtDate(A.to)); set(w2, 'F13', x.sa); set(w2, 'C15', fmtDate(A.to)); set(w2, 'F15', x.books);
     set(w2, 'F17', x.uBeg); set(w2, 'F18', x.uDr); set(w2, 'F19', x.uCr); set(w2, 'F20', x.adjBooks);
@@ -795,6 +823,8 @@ export async function downloadReport(c, ver) {
   if (c.tov) tovSheet(wb, c);
   await save(wb, `CER - ${fileBase(c)}.xlsx`);
 }
+// A sheet copied from the form keeps its merged cells (not carried by the model copy).
+const copyMerges = (from, to) => (from.model.merges || []).forEach((m) => { try { to.mergeCells(m); } catch (e) { /* already merged */ } });
 // Annex C.1 · Detailed Statement of Accountability (per form), LGU: right after Annex C.
 function c1Sheet(wb, c) {
   const D = soaForms(c.A); if (!D) return;
@@ -939,7 +969,7 @@ function wpSheetNew(wb, c, view, ver, name) {
   const w = wpLines(c, paper, ver); if (!w) return;
   if (wpPerRcd(view) && !w.groups) return wpRcdSheet(wb, c, paper, w, name);
   const { A, agency, station, prep, rev, o } = c;
-  const title = paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'CASH ADVANCES', 'Check No.', 'Cash Advances', 'Liquidations']
+  const title = paper === 'a2p' ? ['DETAILED STATEMENT OF PETTY CASH FUND AND REPLENISHMENTS', 'PETTY CASH FUND', 'Check No.', 'Petty Cash Fund', 'Replenishments'] : paper === 'a2a' ? ['DETAILED STATEMENT OF CASH ADVANCES AND LIQUIDATIONS', 'CASH ADVANCES', 'Check No.', 'Cash Advances', 'Liquidations']
     : paper === 'a1b' ? (w.book.kind === 'RCD' ? ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', 'CTC', 'CTC No.', 'Collections', 'Deposits'] : ['DETAILED STATEMENT OF COLLECTIONS AND REMITTANCES', 'CTC', 'CTC No.', 'Collections', 'Remittance'])
       : ['DETAILED STATEMENT OF COLLECTIONS AND DEPOSITS', w?.book?.both ? 'COLLECTIONS' : 'OFFICIAL RECEIPTS', 'OR No.', 'Collections', 'Deposits'];
   const ws = wb.addWorksheet(name);
@@ -998,7 +1028,7 @@ export async function downloadWp(c, ver, bank) {
   const wb = new ExcelJS.Workbook();
   const { A } = c;
   const scope = `${fmtDate(A.from)} to ${fmtDate(A.to)}`;
-  (lguOneBook(c.A) ? [['a1a', 'WP-Collections'], ['a2a', 'WP-CA'], ['a1ad', 'WP-Collections by date']] : [['a1a', 'WP-AF51'], ['a1b', 'WP-CTC'], ['a2a', 'WP-CA'], ['a1ad', 'WP-AF51 by date'], ['a1bd', 'WP-CTC by date']]).forEach(([paper, name]) => wpSheetNew(wb, c, paper, ver, name));
+  (lguOneBook(c.A) ? [['a1a', 'WP-Collections'], ['a2a', 'WP-CA'], ['a2p', 'WP-PCF'], ['a1ad', 'WP-Collections by date']] : [['a1a', 'WP-AF51'], ['a1b', 'WP-CTC'], ['a2a', 'WP-CA'], ['a2p', 'WP-PCF'], ['a1ad', 'WP-AF51 by date'], ['a1bd', 'WP-CTC by date']]).forEach(([paper, name]) => wpSheetNew(wb, c, paper, ver, name));
   bankSheetNew(wb, bank);
   cnpSheet(wb, c);
   fnpSheet(wb, c);

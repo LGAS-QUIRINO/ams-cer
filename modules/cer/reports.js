@@ -66,7 +66,10 @@ export async function reportsView(ctx) {
   const tovRec = exam ? bset0.map(flat).find((x) => x.id === tovId(exam)) || null : null;
   if (tovRec) REPS.push(['tov', 'Inventory and Turnover of Accountability']);
   // Annex C.1 · Detailed Statement of Accountability (per form): an LGU's officer with collections.
-  if (exam && A0 && A0.lgu.data.kind !== 'barangay' && A0.st.some((x) => x.key !== 'ca')) { const i = REPS.findIndex(([k]) => k === 'soac'); if (i >= 0) REPS.splice(i + 1, 0, ['soac1', 'Annex C.1 · Detailed Statement of Accountability (per form)']); }
+  // Petty Cash Fund kept apart (Disbursing and Petty Cash Custodian): Annex D.1 after Annex D, its working paper Annex A.2b after A.2a.
+  if (exam && A0 && A0.st.some((x) => x.key === 'pcf')) { const i = REPS.findIndex(([k]) => k === 'soad'); if (i >= 0) REPS.splice(i + 1, 0, ['soad1', 'Annex D.1 · Statement of Accountability (Petty Cash Fund)']);
+    const j = REPS.findIndex(([k]) => k === 'a2a'); if (j >= 0) REPS.splice(j + 1, 0, ['a2p', 'Annex A.2b · Working paper: petty cash fund and replenishments']); }
+  if (exam && A0 && A0.lgu.data.kind !== 'barangay' && A0.st.some((x) => x.key !== 'ca' && x.key !== 'pcf')) { const i = REPS.findIndex(([k]) => k === 'soac'); if (i >= 0) REPS.splice(i + 1, 0, ['soac1', 'Annex C.1 · Detailed Statement of Accountability (per form)']); }
   // LGU with AF 51 and CTC: one working paper for all the collections (Annex A.1a), no A.1b.
   if (exam && A0 && lguOneBook(A0)) for (let i = REPS.length - 1; i >= 0; i--) if (REPS[i][0] === 'a1b' || REPS[i][0] === 'a1bd') REPS.splice(i, 1);
   const rep = REPS.some(([k]) => k === q.get('rep')) ? q.get('rep') : q.get('rep') === 'saaf' && hasMv ? 'saafm' : q.get('rep') === 'saafm' && !hasMv ? 'saaf' : '74a';
@@ -96,7 +99,7 @@ export async function reportsView(ctx) {
   if (tovRec) ctx2.tov = tovData(f, audit, exam, A, tovRec);
   const isWp = WP[rep];
   const w = isWp ? wpLines(ctx2, rep, ver) : null;
-  const doc = rep === '74a' ? gf74a(ctx2) : rep === 'saaf' ? saaf(ctx2) : rep === 'saafm' ? saafMv(ctx2) : rep === 'soac' ? soa(ctx2, 'col') : rep === 'soac1' ? soac1Html(ctx2) : rep === 'soad' ? soa(ctx2, 'ca')
+  const doc = rep === '74a' ? gf74a(ctx2) : rep === 'saaf' ? saaf(ctx2) : rep === 'saafm' ? saafMv(ctx2) : rep === 'soac' ? soa(ctx2, 'col') : rep === 'soac1' ? soac1Html(ctx2) : rep === 'soad' ? soa(ctx2, 'ca') : rep === 'soad1' ? soa(ctx2, 'pcf')
     : rep === 'tov' ? tovHtml(ctx2) : rep === 'rsa' ? { html: rsaHtml(ctx2, ver) } : rep === 'brs' ? brsHtml(ctx2) : rep === 'cnp' ? cnpHtml(ctx2) : rep === 'fnp' ? fnpHtml(ctx2) : { html: wpHtml(ctx2, rep, ver, true) };
   const miss = [!prepId && 'the ATM in Prepared by', !revId && 'the ATL in Reviewed by'].filter(Boolean);
   const who = miss.length ? `<div class="cd-info">Choose ${miss.join(' and ')} in Audit Setup; the reports show blank names until then.</div>` : '';
@@ -350,9 +353,10 @@ function soa(c, which) {
   const { audit, o, agency, station, prep, rev, sign } = c;
   // An LGU's officer: one column for all the collections (the detail per form: Annex C.1); a barangay's: as before.
   const A = which === 'col' ? oneColl(c.A) : c.A;
-  const cols = A.st.filter((x) => (which === 'ca' ? x.key === 'ca' : x.key !== 'ca'));
-  const annex = which === 'ca' ? 'ANNEX D' : 'ANNEX C';
-  if (!cols.length) return { html: `<div class="rp-page"><p class="c">${which === 'ca' ? 'No cash advance accountability for this officer.' : 'No collection accountability for this officer.'}</p></div>`, rows: [] };
+  // Annex D the cash advances; Annex D.1 the Petty Cash Fund (kept apart when the officer is also Disbursing); Annex C the rest.
+  const cols = A.st.filter((x) => (which === 'ca' ? x.key === 'ca' : which === 'pcf' ? x.key === 'pcf' : x.key !== 'ca' && x.key !== 'pcf'));
+  const annex = which === 'ca' ? 'ANNEX D' : which === 'pcf' ? 'ANNEX D.1' : 'ANNEX C';
+  if (!cols.length) return { html: `<div class="rp-page"><p class="c">${which === 'ca' ? 'No cash advance accountability for this officer.' : which === 'pcf' ? 'No Petty Cash Fund kept apart for this officer (only when the officer is both Disbursing and Petty Cash Custodian).' : 'No collection accountability for this officer.'}</p></div>`, rows: [] };
   // Entries dated before the last cash exam (counted on purpose) go on the beginning line, not as a month.
   const preOf = (key) => { const ls = A.moves[key].list.filter((y) => A.from && y.date < A.from); return { d: r2(ls.reduce((n, y) => n + y.debit, 0)), cr: r2(ls.reduce((n, y) => n + y.credit, 0)) }; };
   const pre = Object.fromEntries(cols.map((x) => [x.key, preOf(x.key)]));
@@ -361,8 +365,8 @@ function soa(c, which) {
   const nz = (v) => (v ? money(v) : '');
   const lines = months.map((m) => ({ m, v: cols.map((x) => { const ls = A.moves[x.key].list.filter((y) => y.date.startsWith(m) && (!A.from || y.date >= A.from)); const d = r2(ls.reduce((n, y) => n + y.debit, 0)), cr = r2(ls.reduce((n, y) => n + y.credit, 0)); run[x.key] = r2(run[x.key] + d - cr); return { d, cr, b: run[x.key] }; }) }));
   const multi = cols.length > 1;
-  const crName = (x) => (x.key === 'ca' ? 'Liquidations' : x.kind === 'SCR' ? 'Remittances' : 'Deposits');
-  const drName = (x) => (x.key === 'ca' ? 'Cash Advances' : 'Collections');
+  const crName = (x) => (x.key === 'pcf' ? 'Replenishments' : x.key === 'ca' ? 'Liquidations' : x.kind === 'SCR' ? 'Remittances' : 'Deposits');
+  const drName = (x) => (x.key === 'pcf' ? 'Petty Cash Fund' : x.key === 'ca' ? 'Cash Advances' : 'Collections');
   const tot = (key) => { const ls = A.moves[key].list; return { d: r2(ls.reduce((n, y) => n + y.debit, 0)), cr: r2(ls.reduce((n, y) => n + y.credit, 0)) }; };
   const all = multi ? { beg: r2(cols.reduce((n, x) => n + A.moves[x.key].beg + pre[x.key].d - pre[x.key].cr, 0)), d: r2(cols.reduce((n, x) => n + pre[x.key].d, 0)), cr: r2(cols.reduce((n, x) => n + pre[x.key].cr, 0)) } : null;
   // Two or more funds in one column (e.g. General Fund, Trust Fund, PHIC): one continuous table, each fund with its own beginning,
@@ -392,7 +396,7 @@ function soa(c, which) {
   const html = `<div class="rp-page rp-wide"><div class="rp-top"><span></span><span class="r"><b>${annex}</b></span></div>
     <p class="c">Republic of the Philippines<br><b>${esc(agency)}</b><br>${esc(station)}</p>
     <p class="c"><b>${esc(o.name)}</b><br>${esc(o.designation || '')}</p>
-    <h2 class="rp-title">Statement of Accountability${which === 'ca' ? ' – Cash Advances' : ''}</h2><p class="c">${esc(fmtDate(A.from))} to ${esc(fmtDate(A.to))}</p>
+    <h2 class="rp-title">Statement of Accountability${which === 'ca' ? ' – Cash Advances' : which === 'pcf' ? ' – Petty Cash Fund' : ''}</h2><p class="c">${esc(fmtDate(A.from))} to ${esc(fmtDate(A.to))}</p>
     <table class="rp-t"><thead><tr><th rowspan="2">Particulars</th>${cols.map((x) => `<th colspan="3">${esc(x.label)}</th>`).join('')}${multi ? '<th colspan="3">Total</th>' : ''}</tr>
       <tr>${cols.map((x) => `<th class="r">${drName(x)}</th><th class="r">${crName(x)}</th><th class="r">Balance</th>`).join('')}${multi ? '<th class="r">Collections</th><th class="r">Deposits / Remittances</th><th class="r">Balance</th>' : ''}</tr></thead>
       <tbody><tr><td>Balance, ${esc(fmtDate(A.from))}</td>${cols.map((x) => `<td class="r">${nz(pre[x.key].d)}</td><td class="r">${nz(pre[x.key].cr)}</td><td class="r">${money(run[x.key] === undefined ? A.moves[x.key].beg : r2(A.moves[x.key].beg + pre[x.key].d - pre[x.key].cr))}</td>`).join('')}${multi ? `<td class="r">${nz(all.d)}</td><td class="r">${nz(all.cr)}</td><td class="r">${money(all.beg)}</td>` : ''}</tr>

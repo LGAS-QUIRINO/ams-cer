@@ -47,7 +47,9 @@ export const afterLast = (exam, d) => { const from = exam?.lastExamDate; if (!fr
 // The previous exam's cash advance checks still unliquidated at its count: this exam's beginning checks (unless itemized).
 export function carriedOpen(exam, advs, liqs) {
   if (!prevSys(exam) || !exam.lastExamDate) return [];
-  liqs = fifoSplit((liqs || []).filter((l) => !l.officerId || l.officerId === exam.officerId), advs.filter((a) => a.officerId === exam.officerId));   // check not identified: first in, first out
+  const mineL = (liqs || []).filter((l) => !l.officerId || l.officerId === exam.officerId), mineA = advs.filter((a) => a.officerId === exam.officerId);
+  // check not identified: first in, first out (a Petty Cash Fund and the cash advances each their own)
+  liqs = hasPcf(exam) ? ['ca', 'pcf'].flatMap((k) => fifoSplit(mineL.filter((l) => liqKind(l, mineA) === k), mineA.filter((a) => caKind(a) === k))) : fifoSplit(mineL, mineA);
   const typed = new Set(advs.filter((a) => a.officerId === exam.officerId && a.beg).map((a) => chkNo(a.checkNo)).filter(Boolean));
   return advs.filter((a) => a.officerId === exam.officerId && !a.beg && a.date && !afterLast(exam, a.date) && !typed.has(chkNo(a.checkNo))).map((a) => {
     const before = (liqs || []).filter((l) => l.advanceId === a.id && l.date && !afterLast(exam, l.date)).reduce((n, l) => n + (+l.amount || 0), 0);
@@ -64,6 +66,14 @@ export function begByFund(exam, advs, ctx, total, liqs) {
   if (Math.abs(rest) > 0.004) add(restFund(exam, ctx), rest);
   return out;
 }
+// Petty Cash Fund kept apart from the cash advances: an officer who is Disbursing (or Special Disbursing) and Petty Cash Custodian
+// has two accountabilities, 'ca' and 'pcf'. Each check is marked pcf (Petty Cash Fund) or not (Cash Advance); a beginning check
+// by its Audit Setup row; a liquidation follows its check (no check identified: its own mark). Petty cash only: 'ca' as before.
+export const hasPcf = (exam) => { const f = (exam && exam.functions) || []; return f.includes('pettycash') && (f.includes('disbursing') || f.includes('special')); };
+export const caKind = (a) => (a.beg && !a.carried ? (a.begKey === 'pcf' ? 'pcf' : 'ca') : a.pcf ? 'pcf' : a.begKey === 'pcf' ? 'pcf' : 'ca');
+export const liqKind = (l, advs) => { const a = advs.find((x) => x.id === l.advanceId); return a ? caKind(a) : l.pcf ? 'pcf' : 'ca'; };
+export const BEG_OF = { ca: ['ca', 'sdo'], pcf: ['pcf'] };
+export const isAdvKey = (k) => k === 'ca' || k === 'pcf';
 // The order of funds: the bank accounts' order, then the rest by name.
 export const fundOrder = (ctx) => (a, b) => { const ia = ctx.accounts.findIndex((x) => x.fund === a), ib = ctx.accounts.findIndex((x) => x.fund === b);
   return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || String(a).localeCompare(String(b)); };

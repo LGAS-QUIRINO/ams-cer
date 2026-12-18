@@ -9,12 +9,12 @@
 //   cer_cashadv   one cash advance  { lguId, officerId, date, checkNo, particulars, amount }
 //   cer_liquid    one liquidation   { lguId, officerId, date, ref, particulars, amount, advanceId, type: 'liq' | 'refund' (refund: ref = OR No.),
 //                                    countAnyway (ticked: counted in the cash exam although dated outside the scope) }
-import { listT, liqOwners, FIFO, fifoSplit, chkNo, CA_CODES } from '../src/journal.js';
+import { listT, liqOwners, FIFO, fifoSplit, chkNo, CA_CODES, PCF_CODE } from '../src/journal.js';
 import { store, newId } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { hasRole, by, mayView, cycleOk, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num } from './cer.js';
 import { exportXlsx, loadXlsx, excelDate } from './forms.js';
-import { prevSys, afterLast, carriedOpen, caAcct, caFund, restFund, fundOrder } from './funds.js';
+import { prevSys, afterLast, carriedOpen, caAcct, caFund, restFund, fundOrder, hasPcf, caKind, liqKind, BEG_OF } from './funds.js';
 import { emitChange } from '../../js/store.js';
 
 const canEncode = (refs) => hasRole(refs, 'staff', 'member', 'atl', 'sa', 'admin');
@@ -88,12 +88,22 @@ export async function advancesView(ctx) {
   // Beginning checks: entered in Audit Setup, unliquidated as of the last cash exam (amount = what was still unliquidated).
   const begChecks = allAdv.filter((a) => a.beg && a.begExamId === exam.id);
   const liqsAll = liqOwners(liqs0.map(flat), advs0.map(flat)).filter((l) => l.officerId === o.id);
-  const liqs = sys ? liqsAll.filter((l) => (l.date && afterLast(exam, l.date) && l.date <= audit.countDate) || l.countAnyway) : liqsAll;
+  const liqs0k = sys ? liqsAll.filter((l) => (l.date && afterLast(exam, l.date) && l.date <= audit.countDate) || l.countAnyway) : liqsAll;
   const old = sys ? carriedOpen(exam, advs0.map(flat), liqsAll).map((a) => ({ ...a, beg: true, carried: true })) : [];
   // Scope of this cash exam: from the last cash exam date (after its cut-off) up to the count date.
   const scope = { from: exam.lastExamDate || '', to: audit.countDate };
   const outOf = (d) => !!d && ((scope.from && d < scope.from) || d > scope.to);
-  const beg = r2(BEG_KEYS.reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0));
+  // Disbursing (or Special Disbursing) and Petty Cash Custodian: two accountabilities. Chips Cash Advance / Petty Cash Fund,
+  // each its own beginning, checks, liquidations (replenishments) and first in, first out.
+  const two = hasPcf(exam);
+  const kd = two ? (q.get('kd') === 'pcf' ? 'pcf' : 'ca') : '';
+  const kOk = (a) => !kd || caKind(a) === kd;
+  const allK = [...allAdv, ...old];
+  const lOk = (l) => !kd || liqKind(l, allK) === kd;
+  const kindCount = two ? Object.fromEntries(['ca', 'pcf'].map((k) => [k, [...begChecks, ...old, ...advs].filter((a) => caKind(a) === k).length])) : null;
+  if (two) { const keep = (arr) => arr.filter(kOk); begChecks.splice(0, begChecks.length, ...keep(begChecks)); old.splice(0, old.length, ...keep(old)); advs.splice(0, advs.length, ...keep(advs)); }
+  const liqs = two ? liqs0k.filter(lOk) : liqs0k;
+  const beg = r2((kd ? BEG_OF[kd] : BEG_KEYS).reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0));
   const begSum = r2([...begChecks, ...old].reduce((n, a) => n + (+a.amount || 0), 0));
   const rest = r2(beg - begSum);
   // What is not itemized is listed as one row, like a cash advance, so liquidations of older advances can be put against it.
@@ -128,6 +138,10 @@ export async function advancesView(ctx) {
   const fundChips = fundNames.length > 1 ? `<div class="ca-funds">${[['', 'All funds', list.length], ...fundNames.map((n) => [n, n, list.filter((a) => fundOfRow(a) === n).length])]
     .map(([k, t, n]) => `<button type="button" class="btn sm${k === fd ? ' primary' : ''}${k === 'Fund not identified' ? ' ca-nofund' : ''}" data-fd="${esc(k)}">${esc(t)} <span class="dim">(${n})</span></button>`).join(' ')}</div>` : '';
   const sorted = shown.slice().reverse();   // latest first in the table
+  const KN = { ca: 'Cash Advance', pcf: 'Petty Cash Fund' };
+  const kindChips = two ? `<div class="ca-kinds" role="group" aria-label="Accountability">${['ca', 'pcf'].map((k) => `<button type="button" class="btn${k === kd ? ' primary' : ''}" data-kd="${k}" aria-pressed="${k === kd}">${KN[k]} <span class="dim">(${kindCount[k]})</span></button>`).join(' ')}</div>` : '';
+  const kindSel = (id, sel, extra = '') => `<select class="input af-sm ca-kind" ${id ? `id="${id}"` : ''} ${extra}><option value="ca" ${sel !== 'pcf' ? 'selected' : ''}>Cash Advance</option><option value="pcf" ${sel === 'pcf' ? 'selected' : ''}>Petty Cash Fund</option></select>`;
+  const kindCell = (a) => (a.rest ? `<span class="dim">${KN[kd]}</span>` : a.beg ? `<span class="dim">${KN[caKind(a)]}</span>` : enc && !a.rest ? kindSel('', caKind(a), `data-kind="${esc(a.id)}" aria-label="Cash Advance or Petty Cash Fund, check ${esc(a.checkNo)}"`) : esc(KN[caKind(a)]));
 
   const caBody = `${enc ? `<div class="cd-entry ca-entry">
         <div class="field"><label for="ca-date">Date</label><input class="input" type="date" id="ca-date" value="${esc(LAST.caDate)}"></div>
@@ -135,12 +149,13 @@ export async function advancesView(ctx) {
         <div class="field"><label for="ca-part">Particulars</label><input class="input" id="ca-part" autocomplete="off"></div>
         <div class="field"><label for="ca-amt">Amount (₱)</label><input class="input r" id="ca-amt" inputmode="decimal" autocomplete="off"></div>
         <div class="field"><label for="ca-acct">Bank account</label><select class="input" id="ca-acct">${acctOpts(LAST.caAcct || '')}</select></div>
+        ${two ? `<div class="field"><label for="ca-kind">Cash Advance / Petty Cash Fund</label>${kindSel('ca-kind', 'ca')}</div>` : ''}
         <button class="btn primary" type="button" id="ca-enter">Enter</button></div>
       <div class="ca-tools"><a href="#" class="cd-link" data-tpl="ca">Template</a><button class="btn sm" type="button" data-imp="ca">Import from Excel</button></div>` : ''}
-    ${list.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Check No.</th><th scope="col">Particulars</th><th scope="col">Bank account · Fund</th><th scope="col" class="r">Amount (₱)</th><th scope="col" class="r">Liquidated (₱)</th><th scope="col" class="r">Balance (₱)</th><th scope="col">Status</th><th scope="col" class="r"></th></tr></thead>
-      <tbody>${sorted.map((a) => `<tr${a.beg ? ' class="cd-begrow"' : ''}><td>${esc(fmtDate(a.date))}</td><td class="mono">${a.rest ? '<span class="dim">—</span>' : `<b>${esc(a.checkNo)}</b>${a.beg ? ' <span class="pill blue ca-begtag">Beginning</span>' : ''}${a.fromJournal ? ' <span class="pill sd-ca">Journal</span>' : a.inJournal ? ' <span class="pill sd-ca" title="The same check in Source Documents (Report of Checks Issued, CkDJ): a change here changes it there">In the RCI</span>' : ''}`}</td><td>${esc(a.particulars || '')}</td><td>${acctCell(a)}</td><td class="r">${money(a.amount)}</td><td class="r">${money(a.liq)}</td><td class="r"><b>${money(a.bal)}</b></td>
+    ${list.length ? `<div class="af-tbl"><table class="af-reg"><thead><tr><th scope="col">Date</th><th scope="col">Check No.</th><th scope="col">Particulars</th><th scope="col">Bank account · Fund</th>${two ? '<th scope="col">Cash Advance / PCF</th>' : ''}<th scope="col" class="r">Amount (₱)</th><th scope="col" class="r">Liquidated (₱)</th><th scope="col" class="r">Balance (₱)</th><th scope="col">Status</th><th scope="col" class="r"></th></tr></thead>
+      <tbody>${sorted.map((a) => `<tr${a.beg ? ' class="cd-begrow"' : ''}><td>${esc(fmtDate(a.date))}</td><td class="mono">${a.rest ? '<span class="dim">—</span>' : `<b>${esc(a.checkNo)}</b>${a.beg ? ' <span class="pill blue ca-begtag">Beginning</span>' : ''}${a.fromJournal ? ' <span class="pill sd-ca">Journal</span>' : a.inJournal ? ' <span class="pill sd-ca" title="The same check in Source Documents (Report of Checks Issued, CkDJ): a change here changes it there">In the RCI</span>' : ''}`}</td><td>${esc(a.particulars || '')}</td><td>${acctCell(a)}</td>${two ? `<td>${kindCell(a)}</td>` : ''}<td class="r">${money(a.amount)}</td><td class="r">${money(a.liq)}</td><td class="r"><b>${money(a.bal)}</b></td>
         <td><span class="pill ${a.st[0]}">${a.st[1]}</span></td><td class="r">${a.beg && !a.rest ? `<a class="btn sm" href="#/cer/setup?a=${esc(audit.id)}&o=${esc(exam.id)}" title="Beginning checks are edited in Audit Setup, Beginning Balances">Setup</a>` : a.fromJournal ? `<a class="btn sm" href="#/src?l=${esc(a.lguId)}" title="Edited in Source Documents, Check Disbursements Journal">Journal</a>` : enc && !a.beg ? `<button class="btn sm" type="button" data-eca="${esc(a.id)}" aria-label="Edit check ${esc(a.checkNo)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody>
-      <tfoot><tr class="cd-foot"><td colspan="4">Total${fd ? `, ${esc(fd)}` : ''}</td><td class="r">${money(r2(fB + fC))}</td><td class="r">${money(r2(shown.reduce((n, a) => n + a.liq, 0)))}</td><td class="r">${money(r2(shown.reduce((n, a) => n + a.bal, 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
+      <tfoot><tr class="cd-foot"><td colspan="${two ? 5 : 4}">Total${two ? `, ${KN[kd]}` : ''}${fd ? `, ${esc(fd)}` : ''}</td><td class="r">${money(r2(fB + fC))}</td><td class="r">${money(r2(shown.reduce((n, a) => n + a.liq, 0)))}</td><td class="r">${money(r2(shown.reduce((n, a) => n + a.bal, 0)))}</td><td></td><td></td></tr></tfoot></table></div>`
       : `<div class="empty"><b>No cash advance encoded for this officer yet.</b>${enc ? 'Enter each check issued to the officer as a cash advance.' : ''}</div>`}
     ${noFn ? '<p class="af-note">This officer has no Disbursing, Special Disbursing or Petty Cash Custodian function ticked in Audit Setup.</p>' : ''}
     ${noAcct.length ? `<p class="af-note"><b>${noAcct.length} check${noAcct.length === 1 ? '' : 's'} with no bank account</b> (${noAcct.map((a) => esc(a.checkNo)).join(', ')}): not in the Report of Checks Issued and the CkDJ until the Bank account is set (Edit).</p>` : ''}`;
@@ -174,17 +189,22 @@ export async function advancesView(ctx) {
     ${begChecks.length ? '<p class="af-note">Checks tagged Beginning were unliquidated as of the last cash exam; their amount is what was still unliquidated then. They are entered in Audit Setup, Beginning Balances.</p>' : ''}<p class="af-note">For Check No. starts on the oldest open cash advance; pick another when the LR names it. A liquidation larger than what is left on its check is flagged. A refund of an excess cash advance: choose Refund and type its OR No.</p>`;
 
   const openTxt = `${shown.filter((a) => !a.beg && a.bal > 0.004).length} open${shown.some((a) => a.beg && a.bal > 0.004) ? ' + beginning' : ''}`;
-  const figs = `${fundChips}<div class="ca-figs"><span>${fd ? `${esc(fd)} · ` : ''}Beginning <b>₱ ${money(fB)}</b><small>as of ${esc(fmtDate(exam.lastExamDate)) || 'the last cash exam'}${begChecks.length ? ` · ${begChecks.length} check${begChecks.length === 1 ? '' : 's'}${rest > 0.004 ? ` + ₱${money(rest)} not itemized` : ''}` : ''}</small></span>
-      <span>Cash Advances <b>₱ ${money(fC)}</b></span><span>Liquidations <b class="ok">₱ ${money(fL)}</b></span><span class="ca-unliq">Unliquidated <b>₱ ${money(fU)}</b><small>${openTxt}</small></span></div>`;
-  const body = `${hello}${top(true)}${figs}
+  const figs = `${fundChips}<div class="ca-figs"><span>${two ? `${KN[kd]} · ` : ''}${fd ? `${esc(fd)} · ` : ''}Beginning <b>₱ ${money(fB)}</b><small>as of ${esc(fmtDate(exam.lastExamDate)) || 'the last cash exam'}${begChecks.length ? ` · ${begChecks.length} check${begChecks.length === 1 ? '' : 's'}${rest > 0.004 ? ` + ₱${money(rest)} not itemized` : ''}` : ''}</small></span>
+      <span>${kd === 'pcf' ? 'Checks' : 'Cash Advances'} <b>₱ ${money(fC)}</b></span><span>Liquidations <b class="ok">₱ ${money(fL)}</b></span><span class="ca-unliq">Unliquidated <b>₱ ${money(fU)}</b><small>${openTxt}</small></span></div>`;
+  const body = `${hello}${top(true)}${kindChips}${figs}
     ${tabs([['ca', 'Cash Advance', `${shown.filter((a) => !a.beg).length} check${shown.filter((a) => !a.beg).length === 1 ? '' : 's'} · ₱ ${money(fC)}`, caBody], ['lq', 'Liquidation', `${lqRows.length} entr${lqRows.length === 1 ? 'y' : 'ies'} · ₱ ${money(r2(lqRows.reduce((n, l) => n + (+l.amount || 0), 0)))}`, lqBody]])}
     <div class="btn-row cd-actions"><button class="btn" type="button" id="ca-xls">Export to Excel</button></div>`;
 
   return { crumb, body, wire: () => {
     wireTop();
     $$('[data-fd]').forEach((b) => { b.onclick = () => go({ fd: b.dataset.fd }); });
-    if (enc && toCarry.length) (async () => { const code = caCodeOf(exam, refs.lgu[audit.lguId]);
-      for (const [a, ac] of toCarry) { CARRIED.add(a.id); await caToJournal(refs, a, ac, o, code); }
+    $$('[data-kd]').forEach((b) => { b.onclick = () => go({ kd: b.dataset.kd === 'pcf' ? 'pcf' : '', fd: '' }); });
+    // Cash Advance or Petty Cash Fund of a check: saved at once (its journal entry's account too); its liquidations go with it.
+    $$('[data-kind]').forEach((sel) => { sel.onchange = async () => { const a = allAdv.find((x) => x.id === sel.dataset.kind); if (!a) return; sel.disabled = true;
+      try { await setKind(refs, a, sel.value, jrAll, exam, refs.lgu[audit.lguId]); toast(`Check No. ${a.checkNo}: ${KN[sel.value]}.`, 'ok'); emitChange('local'); }
+      catch (err) { sel.disabled = false; toast(err.message || String(err), 'bad'); } }; });
+    if (enc && toCarry.length) (async () => {
+      for (const [a, ac] of toCarry) { CARRIED.add(a.id); await caToJournal(refs, a, ac, o, caCodeOf(exam, refs.lgu[audit.lguId], two ? caKind(a) : '')); }
       toast(`${toCarry.length} cash advance check${toCarry.length === 1 ? '' : 's'} carried to the Report of Checks Issued and the CkDJ.`, 'ok'); emitChange('local'); })();
     $$('.cd-tab').forEach((t) => { t.onclick = () => {
       Object.keys(OPEN).forEach((k) => { OPEN[k] = k === t.dataset.tab; });
@@ -204,15 +224,16 @@ export async function advancesView(ctx) {
       amtBlur('#ca-amt'); enterOn(['#ca-check', '#ca-part', '#ca-amt'], '#ca-enter');
       ce.onclick = async () => {
         const v = { date: $('#ca-date').value, checkNo: $('#ca-check').value.trim(), particulars: $('#ca-part').value.trim(), amount: num($('#ca-amt').value), acctId: $('#ca-acct').value || '' };
+        if (two) v.pcf = $('#ca-kind').value === 'pcf';
         const err = checkAdv(v, allAdv, ''); if (err) return bad(err);
         // Every check belongs to a bank account: chosen, or found from the check No. (CkDJ, checkbook).
         const ac = caAcct({ ...base, ...v }, actx); if (!ac) return bad('Choose the Bank account: the check No. is not in the Check Disbursements Journal or in a checkbook of the Forms Register.');
         LAST.caDate = v.date; LAST.caAcct = v.acctId; LAST.focus = 'ca';
         const nid = newId('cerca');
         await store.save('cer_cashadv', nid, { ...base, ...v }, by(refs), { quiet: true });
-        if (!jrAll.some((c) => c.lguId === audit.lguId && chkNo(c.checkNo) === chkNo(v.checkNo))) await caToJournal(refs, { id: nid, ...base, ...v }, ac, o, caCodeOf(exam, refs.lgu[audit.lguId]));
+        if (!jrAll.some((c) => c.lguId === audit.lguId && chkNo(c.checkNo) === chkNo(v.checkNo))) await caToJournal(refs, { id: nid, ...base, ...v }, ac, o, caCodeOf(exam, refs.lgu[audit.lguId], two ? (v.pcf ? 'pcf' : 'ca') : ''));
         emitChange('local');
-        toast(`Check No. ${v.checkNo} saved.`, 'ok');
+        toast(`Check No. ${v.checkNo} saved${two ? ` as ${KN[v.pcf ? 'pcf' : 'ca']}` : ''}.`, 'ok');
       };
     }
     // Liquidation
@@ -221,7 +242,7 @@ export async function advancesView(ctx) {
       amtBlur('#lq-amt'); enterOn(['#lq-ref', '#lq-amt'], '#lq-enter');
       $('#lq-type').onchange = (e) => { const rf = e.target.value === 'refund'; LAST.lqType = e.target.value; $('#lq-refl').textContent = rf ? 'OR No.' : 'LR No. / Reference'; $('#lq-ref').placeholder = rf ? 'OR No. of the refund' : 'LR, JEV or other'; };
       le.onclick = async () => {
-        const v = { type: $('#lq-type').value, date: $('#lq-date').value, ref: $('#lq-ref').value.trim(), particulars: '', amount: num($('#lq-amt').value), advanceId: $('#lq-for').value };
+        const v = { type: $('#lq-type').value, date: $('#lq-date').value, ref: $('#lq-ref').value.trim(), particulars: '', amount: num($('#lq-amt').value), advanceId: $('#lq-for').value, ...(two ? { pcf: kd === 'pcf' } : {}) };
         const err = checkLiq(v); if (err) return bad(err);
         if (!(await okOver(list.find((a) => a.id === v.advanceId), v.amount, 0))) return;
         LAST.lqDate = v.date; LAST.lqType = v.type; LAST.focus = 'lq';
@@ -235,7 +256,7 @@ export async function advancesView(ctx) {
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, a.dataset.tpl === 'ca' ? 'Cash Advances' : 'Liquidations'); XLSX.writeFile(wb, a.dataset.tpl === 'ca' ? 'Cash Advance Import Template.xlsx' : 'Liquidation Import Template.xlsx');
     } catch (err) { toast(err.message || String(err), 'bad'); } }; });
     $$('[data-imp]').forEach((b) => { b.onclick = () => importRows(b.dataset.imp, { refs, base, allAdv, list, o, accounts }); });
-    $$('[data-eca]').forEach((b) => { b.onclick = () => editAdv(refs, list.find((a) => a.id === b.dataset.eca), allAdv, liqs, acctOpts, { actx, jrAll, o, code: caCodeOf(exam, refs.lgu[audit.lguId]) }); });
+    $$('[data-eca]').forEach((b) => { b.onclick = () => editAdv(refs, list.find((a) => a.id === b.dataset.eca), allAdv, liqs, acctOpts, { actx, jrAll, o, code: caCodeOf(exam, refs.lgu[audit.lguId], two ? caKind(list.find((a) => a.id === b.dataset.eca) || {}) : '') }); });
     $$('[data-elq]').forEach((b) => { b.onclick = () => editLiq(refs, liqs.find((l) => l.id === b.dataset.elq), list, outOf); });
     if (LAST.focus) { const el = $(LAST.focus === 'ca' ? '#ca-check' : '#lq-ref'); if (el) el.focus(); LAST.focus = ''; }
   } };
@@ -409,11 +430,13 @@ async function importRows(kind, c) {
 // of Checks Issued, CkDJ), its entry the Advances account (Debit) for the amount; the CkDJ can complete it. The liquidations
 // (cer_liquid) are already shared with the Liquidation Journal.
 // The Advances account: petty cash, special disbursing officer, else the advances of a barangay or of an LGU.
-export const caCodeOf = (exam, lgu) => { const f = exam.functions || [];
+export const caCodeOf = (exam, lgu, kind = '') => { const f = exam.functions || [];
+  if (kind === 'pcf') return PCF_CODE;
+  if (kind === 'ca') return f.includes('special') && !f.includes('disbursing') ? '1-03-05-030' : lgu && lgu.data.kind === 'barangay' ? '1-03-03-020' : '1-03-05-010';
   return f.includes('pettycash') && !f.includes('disbursing') ? '1-01-01-020' : f.includes('special') && !f.includes('disbursing') ? '1-03-05-030' : lgu && lgu.data.kind === 'barangay' ? '1-03-03-020' : '1-03-05-010'; };
 export async function caToJournal(refs, a, acct, o, code) {
   return store.save('src_ckdj', newId('ckdj'), { coa: 3, lguId: a.lguId, acctId: acct.id, date: a.date, checkNo: a.checkNo, ref: '', payee: o.name, amount: r2(+a.amount || 0),
-    particulars: a.particulars || `Cash advance of ${o.name}`, lines: [{ code, name: '', gross: r2(+a.amount || 0) }], credits: [], tax: { taxable: false }, cancelled: false, officerId: o.id, note: '', fromCa: a.id }, by(refs), { quiet: true });
+    particulars: a.particulars || `${code === PCF_CODE ? 'Petty cash fund' : 'Cash advance'} of ${o.name}`, lines: [{ code, name: '', gross: r2(+a.amount || 0) }], credits: [], tax: { taxable: false }, cancelled: false, officerId: o.id, note: '', fromCa: a.id }, by(refs), { quiet: true });
 }
 // The journal check of a cash advance changed here (date, check No., amount, bank account, particulars): the same change there;
 // its Advances line follows the amount when it is the only line.
@@ -421,4 +444,15 @@ export async function caSyncJournal(refs, j, x, acct) {
   const { id, aoId, ...rec } = j;
   const lines = (rec.lines || []).length === 1 && CA_CODES.includes(rec.lines[0].code) ? [{ ...rec.lines[0], gross: r2(+x.amount || 0) }] : rec.lines;
   return store.save('src_ckdj', id, { ...rec, date: x.date, checkNo: x.checkNo, amount: r2(+x.amount || 0), ...(acct ? { acctId: acct.id } : {}), ...(x.particulars ? { particulars: x.particulars } : {}), lines }, by(refs));
+}
+
+// A check marked Cash Advance or Petty Cash Fund (officer both Disbursing and Petty Cash Custodian): the mark on the typed check,
+// and its journal entry's Advances lines to 1-01-01-020 Petty Cash or back to the cash advance account.
+export async function setKind(refs, a, kind, jrAll, exam, lgu) {
+  const pcf = kind === 'pcf';
+  const j = a.fromJournal ? jrAll.find((c) => c.id === a.fromJournal) : jrAll.find((c) => (a.jrId && c.id === a.jrId) || c.fromCa === a.id) || jrAll.find((c) => c.lguId === a.lguId && chkNo(c.checkNo) === chkNo(a.checkNo));
+  if (!a.fromJournal) { const rec = await store.get('cer_cashadv', a.id); if (rec) await store.save('cer_cashadv', a.id, { ...rec.data, pcf }, by(refs), { quiet: true }); }
+  if (j) { const code = caCodeOf(exam, lgu, kind), { id, aoId, ...rec } = j;
+    const lines = (rec.lines || []).map((l) => (CA_CODES.includes(l.code) && (pcf ? l.code !== PCF_CODE : l.code === PCF_CODE) ? { ...l, code } : l));
+    await store.save('src_ckdj', id, { ...rec, lines }, by(refs), { quiet: true }); }
 }

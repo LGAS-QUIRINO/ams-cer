@@ -13,7 +13,7 @@ import { loadForms, orIn, FORM_SHORT } from './forms.js';
 import { listT, loadJournal, checkAmountOf, chkNo, transfersInto, typedTransfer, liqOwners } from '../src/journal.js';
 import { tagSameDay, depRefText, orInScope, bnLineText } from './collections.js';
 import { accountability } from './verify.js';
-import { accountsOf, caAcct, begByFund, restFund, sameFund, colFundOf, afterLast } from './funds.js';
+import { accountsOf, caAcct, begByFund, restFund, sameFund, colFundOf, afterLast, hasPcf, caKind } from './funds.js';
 import { remOf, remAcctId, remText } from '../src/taxrem.js';
 
 const r2 = (n) => Math.round((+n || 0) * 100) / 100;
@@ -65,6 +65,7 @@ export function cashbookOf({ refs, f, audit, exam, acct, advs, liqs, jr, cb }) {
   advs.filter((a) => a.officerId === o.id && !a.beg && !a.fromJournal && inS(a.date) && afterLast(exam, a.date) && ofAcct(a)).forEach((a) => {
     const inJr = jrNos.has(chkNo(a.checkNo));
     if (inJr) return;
+    if (hasPcf(exam) && caKind(a) === 'pcf') { row(a.date, `Petty cash fund${a.particulars ? ' · ' + a.particulars : ''}`, a.checkNo ? String(a.checkNo) : '', { pc: +a.amount || 0, cibK: +a.amount || 0 }); return; }
     row(a.date, `Cash advance${a.particulars ? ' · ' + a.particulars : ''}`, a.checkNo ? String(a.checkNo) : '', { ca: +a.amount || 0, cibK: +a.amount || 0 });
   });
   // Liquidations and refunds.

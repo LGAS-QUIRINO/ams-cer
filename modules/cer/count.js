@@ -17,7 +17,7 @@ import { esc, toast, $, $$ } from '../../js/ui.js';
 import { hasRole, isAuditor, by, mayView, cycleOk, cycles, loadCer, pickAudit, pickExam, remember, getPick, agencyName, fmtDate, money, num, formsForLgu } from './cer.js';
 import { loadForms, registerOf, denomOf, MV_FORMS, stockRegOf, unusedFormsOf, notPresentedOf, exportXlsx, cutoffOf, cutoffChoices, bookletName, parseCutRanges, FORM_SHORT, rangesText, countRanges, unusedAt, subtractRanges } from './forms.js';
 import { figuresOf, fundsOf, kindOfForm, tagSameDay, ctcSplit, ctcBalance, ctcBegShare, isCtc, ctcAlloc, depPart } from './collections.js';
-import { accountsOf, caFund, restFund, fundOrder, carriedOpen, afterLast, prevSys } from './funds.js';
+import { accountsOf, caFund, restFund, fundOrder, carriedOpen, afterLast, prevSys, hasPcf, caKind, liqKind, BEG_OF } from './funds.js';
 
 const canCount = (refs) => hasRole(refs, 'staff', 'member', 'atl', 'sa', 'admin');
 const BILLS = [1000, 500, 200, 100, 50, 20];
@@ -73,10 +73,16 @@ export function booksOf(refs, f, o, exam, audit, advs, liqs) {
   // As in Verification: the checks of this period (from the last cash exam to the count); earlier ones are in the beginning balance.
   const mine = advs.filter((a) => a.officerId === o.id && !a.beg && a.date && afterLast(exam, a.date) && a.date <= audit.countDate);
   if (fns.some((k) => ['disbursing', 'special', 'pettycash'].includes(k)) || mine.length) {
-    const beg = BEG_CA.reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0);
     const liqIn = liqCounts(exam, audit);   // as in Verification: dated within the scope, or "count even if outside the scope"
-    const bal = r2(beg + mine.reduce((n, a) => n + (+a.amount || 0), 0) - liqs.filter((l) => l.officerId === o.id && liqIn(l)).reduce((n, l) => n + (+l.amount || 0), 0));
-    out.push({ key: 'ca', label: fns.includes('pettycash') && !fns.includes('disbursing') ? 'Petty Cash Fund' : 'Cash Advance', books: bal, note: 'Unliquidated, from Cash Advances' });
+    const mineA = advs.filter((a) => a.officerId === o.id);
+    // Disbursing and Petty Cash Custodian: two accountabilities, Cash Advance and Petty Cash Fund, each its own balance.
+    const kinds = hasPcf(exam) ? ['ca', 'pcf'] : [''];
+    kinds.forEach((kd) => {
+      const okA = (a) => !kd || caKind(a) === kd, okL = (l) => !kd || liqKind(l, mineA) === kd;
+      const beg = (kd ? BEG_OF[kd] : BEG_CA).reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0);
+      const bal = r2(beg + mine.filter(okA).reduce((n, a) => n + (+a.amount || 0), 0) - liqs.filter((l) => l.officerId === o.id && liqIn(l) && okL(l)).reduce((n, l) => n + (+l.amount || 0), 0));
+      out.push({ key: kd || 'ca', label: kd === 'pcf' ? 'Petty Cash Fund' : kd === 'ca' ? 'Cash Advance' : fns.includes('pettycash') && !fns.includes('disbursing') ? 'Petty Cash Fund' : 'Cash Advance', books: bal, note: kd === 'pcf' ? 'Unreplenished, from Cash Advances (Petty Cash Fund)' : 'Unliquidated, from Cash Advances' });
+    });
   }
   return out;
 }
@@ -215,6 +221,15 @@ export async function countView(ctx) {
 // The AO's cash advances still unliquidated as of the cut-off: the checks of the period, the beginning checks and the
 // beginning balance not itemized; liquidations and refunds dated after the cut-off are not counted. With their fund.
 function openAdvances(f, o, exam, audit, advs, liqs) {
+  // Disbursing and Petty Cash Custodian: the cash advances and the Petty Cash Fund each on their own (beginning, first in, first out).
+  if (hasPcf(exam)) {
+    const mineA = advs.filter((a) => a.officerId === o.id);
+    return ['ca', 'pcf'].flatMap((k) => openKind(f, o, exam, audit, advs.filter((a) => a.officerId !== o.id || caKind(a) === k),
+      liqs.filter((l) => l.officerId !== o.id || liqKind(l, mineA) === k).map((l) => (k === 'pcf' && l.advanceId === '__beg' ? { ...l, advanceId: '__begpcf' } : l)), k));
+  }
+  return openKind(f, o, exam, audit, advs, liqs, '');
+}
+function openKind(f, o, exam, audit, advs, liqs, kd) {
   const ctx = { booklets: f.booklets, accounts: accountsOf(f.settings, audit.lguId), jr: f.ckdj };
   const cut = audit.countDate;
   const liqIn = liqCounts(exam, audit);
@@ -222,16 +237,18 @@ function openAdvances(f, o, exam, audit, advs, liqs) {
   let S = L;   // liquidations, those with no check identified split first in, first out (set below, once the rows are known)
   const liqOf = (id) => r2(S.filter((l) => l.advanceId === id).reduce((n, l) => n + (+l.amount || 0), 0));
   const begChecks = advs.filter((a) => a.officerId === o.id && a.beg && a.begExamId === exam.id);
-  const beg = r2(BEG_CA.reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0));
+  const beg = r2((kd ? BEG_OF[kd] : BEG_CA).reduce((n, k) => n + (+(exam.balances?.[k]?.amount) || 0), 0));
   // Carried from the previous cash exam: its open checks are the beginning (not listed again as checks of this period).
   const old = carriedOpen(exam, advs, liqs);
   const rest = r2(beg - [...begChecks, ...old].reduce((n, a) => n + (+a.amount || 0), 0));
+  const restId = kd === 'pcf' ? '__begpcf' : '__beg';
   const base = [...begChecks, ...old, ...advs.filter((a) => a.officerId === o.id && !a.beg && a.date && a.date <= cut && (prevSys(exam) ? afterLast(exam, a.date) : !(old.length && exam.lastExamDate && a.date < exam.lastExamDate)))];
-  S = fifoSplit(L, [...(rest > 0.004 ? [{ id: '__beg', rest: true, date: exam.lastExamDate || '', amount: rest }] : []), ...base]);
-  const list = base.map((a) => ({ ...a, fund: caFund(a, ctx), unliq: r2((+a.amount || 0) - liqOf(a.id)) }));
-  if (rest > 0.004 || L.some((l) => l.advanceId === '__beg')) list.unshift({ id: '__beg', rest: true, checkNo: '', date: exam.lastExamDate || '', particulars: 'Beginning balance (not itemized)', amount: Math.max(rest, 0), fund: restFund(exam, ctx), unliq: r2(Math.max(rest, 0) - liqOf('__beg')) });
-  const ord = fundOrder(ctx);
-  return list.filter((a) => a.unliq > 0.004).sort((a, b) => ord(a.fund, b.fund) || (b.rest ? 1 : 0) - (a.rest ? 1 : 0) || String(a.date).localeCompare(String(b.date)));
+  S = fifoSplit(L, [...(rest > 0.004 ? [{ id: restId, rest: true, date: exam.lastExamDate || '', amount: rest }] : []), ...base]);
+  const pre = kd === 'pcf' ? 'Petty Cash Fund · ' : kd === 'ca' ? 'Cash Advance · ' : '';
+  const list = base.map((a) => ({ ...a, fund: pre + caFund(a, ctx), unliq: r2((+a.amount || 0) - liqOf(a.id)) }));
+  if (rest > 0.004 || L.some((l) => l.advanceId === restId)) list.unshift({ id: restId, rest: true, beg: true, begKey: kd === 'pcf' ? 'pcf' : '', checkNo: '', date: exam.lastExamDate || '', particulars: 'Beginning balance (not itemized)', amount: Math.max(rest, 0), fund: pre + restFund(exam, ctx), unliq: r2(Math.max(rest, 0) - liqOf(restId)) });
+  const ord = fundOrder(ctx), unpre = (x) => x.slice(pre.length);
+  return list.filter((a) => a.unliq > 0.004).sort((a, b) => ord(unpre(a.fund), unpre(b.fund)) || (b.rest ? 1 : 0) - (a.rest ? 1 : 0) || String(a.date).localeCompare(String(b.date)));
 }
 const caLabel = (a) => (a.rest ? 'Beginning balance (not itemized)' : `Check No. ${a.checkNo}${a.beg ? ' (beginning)' : ''} · ${fmtDate(a.date)}${a.particulars ? ' · ' + a.particulars : ''}`);
 function caLinesHtml(open, orphans, itemOf, audit, enc, unliqTot) {
@@ -246,7 +263,7 @@ function caLinesHtml(open, orphans, itemOf, audit, enc, unliqTot) {
       <td class="r cc-cad"></td></tr>`; }).join('');
   const orph = orphans.map((it) => `<tr data-caorph="${esc(it.advanceId)}"><td>${esc(it.particulars)} <span class="pill p-flag">Liquidated on or before the cut-off: remove?</span></td><td class="r">–</td><td class="r">${money(it.presented)}</td><td class="r">${money(it.allowed ?? it.presented)}</td>
       <td class="r">${enc ? `<button class="btn sm" type="button" data-carm="${esc(it.advanceId)}">Remove</button>` : ''}</td></tr>`).join('');
-  return `<div class="cc-cahead"><b>Cash Advance</b> · unliquidated as of the cut-off (${esc(fmtDate(audit.countDate))}): <b>₱${money(unliqTot)}</b> <span class="dim" id="cc-canot"></span></div>
+  return `<div class="cc-cahead"><b>${open.some((a) => /^Petty Cash Fund · /.test(a.fund)) ? "Cash Advance and Petty Cash Fund" : "Cash Advance"}</b> · unliquidated as of the cut-off (${esc(fmtDate(audit.countDate))}): <b>₱${money(unliqTot)}</b> <span class="dim" id="cc-canot"></span></div>
     <div class="af-tbl"><table class="af-reg cc-catbl"><colgroup><col style="width:34%"><col style="width:16%"><col style="width:18%"><col style="width:18%"><col style="width:14%"></colgroup><thead><tr><th scope="col">Check</th><th scope="col" class="r">Unliqui&shy;dated</th><th scope="col" class="r">Presented</th><th scope="col" class="r">Allowed</th><th scope="col" class="r">Disal&shy;lowed</th></tr></thead>
     <tbody>${rows}${orph}</tbody></table></div>
     <p class="af-note">Type what the officer presents for each check (paid vouchers, payrolls…). A line left blank counts as nothing presented.</p>`;
@@ -326,7 +343,7 @@ function wireCount(c) {
   const setCa = (id, pres, allowedTxt) => {
     const a = c.open.find((x) => x.id === id); let it = d.items.find((x) => x.advanceId === id);
     if (pres === null) { if (it) d.items.splice(d.items.indexOf(it), 1); return null; }
-    if (!it) { it = { advanceId: id, particulars: a.rest ? 'Beginning balance (not itemized)' : `${a.checkNo}${a.particulars ? ' - ' + caShort(a.particulars) : ''}`, appliesTo: c.caKey, presented: pres, allowed: pres }; d.items.push(it); }
+    if (!it) { it = { advanceId: id, particulars: a.rest ? 'Beginning balance (not itemized)' : `${a.checkNo}${a.particulars ? ' - ' + caShort(a.particulars) : ''}`, appliesTo: c.books.some((b) => b.key === 'pcf') && caKind(a) === 'pcf' ? 'pcf' : c.caKey, presented: pres, allowed: pres }; d.items.push(it); }
     else { const synced = r2(num(it.allowed ?? it.presented) || 0) === r2(+it.presented || 0); it.presented = pres; if (allowedTxt !== undefined) it.allowed = allowedTxt; else if (synced) it.allowed = pres; }
     return it;
   };
