@@ -1136,3 +1136,6 @@ body.rp-printing #cer-print .rp-brs tr.rp-scr{display:none}
 
 .cer-selbar .sb-fund{min-width:220px}
 .cd-stale{display:flex; align-items:center; gap:10px; justify-content:space-between; margin-bottom:8px}
+/* Cash Advances: bulk delete */
+.ca-selc{width:28px; text-align:center}
+.ca-bulk{display:flex; justify-content:flex-end; padding:0 0 8px}
