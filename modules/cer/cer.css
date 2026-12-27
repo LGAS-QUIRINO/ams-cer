@@ -1139,3 +1139,7 @@ body.rp-printing #cer-print .rp-brs tr.rp-scr{display:none}
 /* Cash Advances: bulk delete */
 .ca-selc{width:28px; text-align:center}
 .ca-bulk{display:flex; justify-content:flex-end; padding:0 0 8px}
+/* Accountable Forms: register pages, speed line */
+.af-pager{display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; padding:8px 4px; font-size:12.5px}
+.af-pager > span:first-child{margin-right:auto}
+.af-speed{font-size:11.5px; text-align:right; margin:6px 4px 0}

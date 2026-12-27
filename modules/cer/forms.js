@@ -345,8 +345,23 @@ export async function formsData() {
   return f;
 }
 export async function formsView(ctx) {
-  const { refs, q, parts } = ctx;
+  const T0 = performance.now();
   const f = await formsData();
+  const tRead = performance.now() - T0;
+  const out = await formsView1(ctx, f);
+  // The speed line: how long this screen took on this computer (reading the records, drawing the screen).
+  if (out && out.body) {
+    out.body += '<p class="af-speed dim" id="af-speed" aria-hidden="true"></p>';
+    const w = out.wire, tD0 = performance.now();
+    out.wire = (...a) => { const r = w ? w(...a) : undefined;
+      requestAnimationFrame(() => setTimeout(() => { const el = document.getElementById('af-speed'); if (!el) return; const all = performance.now() - T0, s2 = (ms) => (ms / 1000).toFixed(2) + ' s';
+        el.textContent = `Last screen ${s2(all)} · reading ${s2(tRead)} · drawing ${s2(all - tRead)}`; }, 0));
+      return r; };
+  }
+  return out;
+}
+async function formsView1(ctx, f) {
+  const { refs, q, parts } = ctx;
   const regs = registers(refs);
   if (!regs.length) return { crumb: 'Accountable Forms', body: '<div class="msg bad">No LGU is assigned to your team yet.</div>' };
   const lguId = regs.some((r) => r.id === q.get('lgu')) ? q.get('lgu') : defaultRegister(refs, regs, f);
@@ -385,6 +400,13 @@ function registerView(ctx, f, lguId) {
     && (fStat === 'all' || (fStat === 'open' ? statusOf(b).key !== 'done' : statusOf(b).key === fStat)));
   rows.sort(sort === 'days' ? (a, b) => (dAo(b) ?? -1) - (dAo(a) ?? -1) || bkOrder(a, b)
     : (a, b) => bkOrder(a, b));
+  // Drawn in pages of 100 (a register of thousands of booklets made every click slow); the filters and Find look at all.
+  const nPg = Math.max(1, Math.ceil(rows.length / PG_N)), pgAll = q.get('pg') === 'all';
+  const pg = pgAll ? 1 : Math.min(nPg, Math.max(1, +q.get('pg') || 1));
+  const shown = pgAll ? rows : rows.slice((pg - 1) * PG_N, pg * PG_N);
+  REG.ids = rows.map((b) => b.id);
+  const pager = rows.length > PG_N ? `<div class="af-pager"><span>${pgAll ? `All ${rows.length.toLocaleString('en-US')} booklets` : `Booklets ${((pg - 1) * PG_N + 1).toLocaleString('en-US')}–${Math.min(pg * PG_N, rows.length).toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')}`}</span>
+    ${pgAll ? '<button class="btn sm" type="button" data-pg="1">Show 100 at a time</button>' : `<button class="btn sm" type="button" data-pg="${pg - 1}" ${pg <= 1 ? 'disabled' : ''}>‹ Previous</button><span class="dim">Page ${pg} of ${nPg}</span><button class="btn sm" type="button" data-pg="${pg + 1}" ${pg >= nPg ? 'disabled' : ''}>Next ›</button><button class="btn sm" type="button" data-pg="all" title="Draws every booklet: slow for a large register">Show all</button>`}</div>` : '';
   const stock = mine.filter((b) => b.status === 'stock');
   const withAo = mine.filter(held);
   const done = mine.filter((b) => statusOf(b).key === 'done');
@@ -426,9 +448,9 @@ function registerView(ctx, f, lguId) {
           ${pick('st', [['open', 'Not exhausted'], ['all', 'All statuses'], ['stock', 'In stock'], ['new', 'Issued, not yet used'], ['part', 'Partly used'], ['done', 'Exhausted'], ['lost', 'Lost / Destroyed']], fStat)}
           ${pick('sort', [['serial', 'By form and serial'], ['days', 'Longest with AO first']], sort)}
         </div></div>
-      ${rows.length ? `<div class="af-tbl"><table class="af-reg">
+      ${pager}${rows.length ? `<div class="af-tbl"><table class="af-reg">
         <thead><tr><th scope="col">Form</th><th scope="col">Serial Range</th><th scope="col" class="r">Qty</th><th scope="col">Received</th><th scope="col">Custody</th><th scope="col">Issued</th><th scope="col" class="r">Days with AO</th><th scope="col" class="r">Used</th><th scope="col">Unused</th><th scope="col">Status</th></tr></thead>
-        <tbody>${rows.map((b) => {
+        <tbody>${shown.map((b) => {
           const o = f.officers.find((x) => x.id === b.officerId); const st = statusOf(b); const d = dAo(b); const sk = skippedOf(b);
           return `<tr data-bk="${esc(b.id)}" tabindex="0">
             <td class="af-frm">${chkLabel(b)}</td><td class="mono">${serialText(b)}${irrTag(refs, b)}</td><td class="r">${b.qty}</td>
@@ -439,7 +461,7 @@ function registerView(ctx, f, lguId) {
             <td class="r">${usedOf(b)}</td>
             <td class="mono">${unusedCell(b)}</td>
             <td><span class="pill ${st.cls}">${st.label}</span></td></tr>`;
-        }).join('')}</tbody></table></div>`
+        }).join('')}</tbody></table></div>${pager}`
       : `<div class="empty"><b>${mine.length ? 'No booklet matches these filters.' : 'No booklets in this register yet.'}</b>${mine.length ? '' : 'Encode the custodian\'s booklets with <b>Receive</b>, or the forms already out with <b>Starting Inventory</b>.'}</div>`}
     </section>`;
   const exportRows = () => rows.map((b) => { const o = f.officers.find((x) => x.id === b.officerId); const d = dAo(b);
@@ -457,6 +479,8 @@ function overlapCount(list) {
   list.forEach((a, i) => list.slice(i + 1).forEach((b) => { if (a.form === b.form && a.from <= b.to && b.from <= a.to) n++; }));
   return n;
 }
+const PG_N = 100;
+const REG = { ids: [], find: '' };   // the register's booklets in their order (all pages); a serial to find after moving to its page
 const result = (kind, title, text) => `<div class="af-r ${kind}"><b>${esc(title)}</b><span>${text}</span></div>`;
 
 /* ---------- Encode ---------- */
@@ -543,14 +567,16 @@ function encodeHtml(refs, offs, q) {
 
 function wireRegister(ctx, f, lguId, offs) {
   const { refs } = ctx;
-  $('#af-lgu').onchange = (e) => go({ lgu: e.target.value, cust: '' });
+  $('#af-lgu').onchange = (e) => go({ lgu: e.target.value, cust: '', pg: '' });
   { const d = $('#af-denom'); if (d) d.onclick = () => denomModal(refs, f, lguId); }
   { const d = $('#af-moveform'); if (d) d.onclick = () => moveFormModal(refs, f, lguId); }
   const findIn = $('#af-find');
   const doFind = () => findSerial(ctx, f, lguId, offs, findIn.value);
   $('#af-findgo').onclick = doFind;
   findIn.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doFind(); } };
-  $$('[data-filter]').forEach((s) => { s.onchange = () => go({ [s.dataset.filter]: s.value }); });
+  $$('[data-filter]').forEach((s) => { s.onchange = () => go({ [s.dataset.filter]: s.value, pg: '' }); });
+  $$('[data-pg]').forEach((b) => { b.onclick = () => { go({ pg: b.dataset.pg === '1' ? '' : b.dataset.pg }); window.scrollTo(0, ($('#reg-h')?.getBoundingClientRect().top || 0) + window.scrollY - 80); }; });
+  if (REG.find) { findIn.value = REG.find; REG.find = ''; setTimeout(doFind, 0); }
   $$('[data-mv]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); ENC.open = true; if (new URLSearchParams(location.hash.split('?')[1] || '').get('mv') === a.dataset.mv || (!location.hash.includes('mv=') && a.dataset.mv === 'receive')) window.dispatchEvent(new HashChangeEvent('hashchange')); else go({ mv: a.dataset.mv }); }; });
   const ec = $('#af-encclose'); if (ec) ec.onclick = () => { ENC.open = false; window.dispatchEvent(new HashChangeEvent('hashchange')); };
   const kind = $('.seg a.on')?.dataset.mv === 'receive' ? 'receive' : 'issue';
@@ -655,6 +681,8 @@ async function findSerial(ctx, f, lguId, offs, text) {
   }).join('');
   $$('[data-open]', box).forEach((btn) => { btn.onclick = () => bookletModal(ctx, f, f.booklets.find((b) => b.id === btn.dataset.open), offs); });
   const row = $(`tr[data-bk="${hits[0].id}"]`);
+  // On another page of the register: go to that page, then show it.
+  { const i = row ? -1 : REG.ids.indexOf(hits[0].id); if (i >= 0) { REG.find = String(n); go({ pg: String(Math.floor(i / PG_N) + 1) }); return; } }
   if (row) { row.classList.add('af-hit'); row.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
   else if (hits[0].lguId === lguId) box.insertAdjacentHTML('beforeend', '<p class="af-note">The booklet is hidden by the register filters. <a href="#" id="af-clearf">Show all booklets</a></p>');
   const cl = $('#af-clearf'); if (cl) cl.onclick = (e) => { e.preventDefault(); go({ form: '', cust: '', st: 'all' }); };
