@@ -7,7 +7,7 @@
 //                                          status: 'stock' | 'issued' | 'lost', officerId, issuedDate, usedBefore, history[] }
 //   cer_formcheck  Physical Check of one booklet at one cash examination   id = examId|bookletId   { examId, bookletId, seen, unusedFrom, unusedTo }
 //   cer_raaf       the custodian's RAAF for a month and form             id = lguId|YYYY-MM|form   { lguId, month, form, beg, rec, iss, end, receivedDate }
-import { store, newId, emitChange } from '../../js/store.js';
+import { store, newId, emitChange, dataV, savesSince } from '../../js/store.js';
 import { esc, modal, toast, $, $$ } from '../../js/ui.js';
 import { FORMS, FORM_NAME, hasRole, isAuditor, by, mayView, agencyName, fmtDate, loadCer, samePerson, cycles } from './cer.js';
 import { getCycle } from '../../js/cycle.js';
@@ -320,9 +320,33 @@ function overlaps(f, form, from, to, skipId) {
 }
 
 /* ---------- router ---------- */
+// Accountable Forms reads the records once and keeps them (as Collections does): moving between its views reads nothing again,
+// and this device's own saves of booklets, settings, checks, RAAF, cut-offs and officers are put into what was read (a booklet's
+// used numbers stay as read: they come from the ORs). Anything else saved (e.g. ORs in Collections), a sync, or ⟳ Refresh: read again.
+const FF = { f: null, v: -1 };
+window.addEventListener('ams-refreshed', () => { FF.f = null; FF.v = -1; });
+const PATCH = { cer_booklets: 'booklets', cer_formcheck: 'checks', cer_raaf: 'raaf', cer_cutoff: 'cutoffs', cer_officers: 'officers' };
+const NO_EFFECT = new Set(['cer_reports', 'cer_verify']);   // not read by Accountable Forms
+function patchForms(f, x) {
+  if (NO_EFFECT.has(x.table)) return;
+  if (x.table === 'cer_settings') { if (x.deleted) delete f.settings[x.id]; else f.settings[x.id] = x.data; return; }
+  const list = f[PATCH[x.table]], i = list.findIndex((y) => y.id === x.id);
+  if (x.deleted) { if (i >= 0) list.splice(i, 1); return; }
+  const rec = { id: x.id, ...x.data };
+  if (x.table === 'cer_booklets') { if (rec.noSerial && rec.form === 'cash') rec.form = 'cashbn'; rec.orNos = i >= 0 ? list[i].orNos || [] : []; }
+  if (i >= 0) list[i] = rec; else list.push(rec);
+}
+export async function formsData() {
+  if (FF.f && FF.v === dataV()) return FF.f;
+  if (FF.f) { const ss = savesSince(FF.v);
+    if (ss && ss.every((x) => PATCH[x.table] || x.table === 'cer_settings' || NO_EFFECT.has(x.table))) { ss.forEach((x) => patchForms(FF.f, x)); FF.v = dataV(); return FF.f; } }
+  const v0 = dataV(), f = await loadForms();
+  FF.f = v0 === dataV() ? f : null; FF.v = v0;
+  return f;
+}
 export async function formsView(ctx) {
   const { refs, q, parts } = ctx;
-  const f = await loadForms();
+  const f = await formsData();
   const regs = registers(refs);
   if (!regs.length) return { crumb: 'Accountable Forms', body: '<div class="msg bad">No LGU is assigned to your team yet.</div>' };
   const lguId = regs.some((r) => r.id === q.get('lgu')) ? q.get('lgu') : defaultRegister(refs, regs, f);
@@ -366,7 +390,9 @@ function registerView(ctx, f, lguId) {
   const done = mine.filter((b) => statusOf(b).key === 'done');
   const skipped = mine.filter(held).filter((b) => skippedOf(b).length);
   const forCheck = new Set([...oos, ...skipped.map((b) => b.id)]);
-  const wrong = f.ors.map((x) => ({ ...x, bk: mine.find((b) => b.id === x.bookletId) })).filter((x) => x.bk && x.bk.officerId !== x.officerId);
+  // ORs encoded under another officer than the booklet's holder (looked up by booklet id: thousands of ORs, hundreds of booklets).
+  const mineById = new Map(mine.map((b) => [b.id, b]));
+  const wrong = f.ors.filter((x) => { const b = x.bookletId && mineById.get(x.bookletId); return b && b.officerId !== x.officerId; }).map((x) => ({ ...x, bk: mineById.get(x.bookletId) }));
   const enc = canEncode(refs);
   const pick = (name, opts, sel) => `<select class="input af-sm" data-filter="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const formsUsed = [...new Set(mine.map((b) => b.form))];
@@ -761,7 +787,8 @@ async function doIssue(refs, f, lguId) {
   for (const b of list) {
     if (b.receivedDate && date < b.receivedDate) return bad(`${serialText(b)} was received ${fmtDate(b.receivedDate)}, after the date issued.`);
   }
-  for (const b of list) await store.save('cer_booklets', b.id, { ...strip(b), status: 'issued', officerId: off, issuedDate: date, history: [...(b.history || []), hist(refs, 'issued', date, { officerId: off })] }, by(refs));
+  for (const b of list) await store.save('cer_booklets', b.id, { ...strip(b), status: 'issued', officerId: off, issuedDate: date, history: [...(b.history || []), hist(refs, 'issued', date, { officerId: off })] }, by(refs), { quiet: true });
+  emitChange('local');   // the screen drawn once, after all the booklets
   toast(`${list.length} booklet${list.length > 1 ? 's' : ''} issued.`, 'ok');
   return true;
 }
@@ -2015,7 +2042,8 @@ export function cutoffFindings(f, o, exam, from, to) {
   lines.filter((l) => !l.bookletId).forEach((l) => add(`nir|${l.id}`, `${FORM_SHORT[l.form] || l.form} ${l.ns ? `${countRanges(l.ranges)} pcs (no serial)` : `${l.from} – ${l.to}`}: not in the register, no record of receipt. Check the logbook or the series encoded.`));
   const mineAll = f.booklets.filter((b) => b.officerId === o.id);
   outOfSequence({ booklets: mineAll }).forEach((id) => { const b = mineAll.find((x) => x.id === id); add(`oos|${id}`, `${FORM_SHORT[b.form]} ${serialText(b)} used while an earlier booklet of the same form still had unused numbers.`); });
-  const wrong = f.ors.filter((x) => x.officerId === o.id && x.bookletId).map((x) => ({ ...x, bk: f.booklets.find((b) => b.id === x.bookletId) })).filter((x) => x.bk && x.bk.officerId !== o.id);
+  const bkId = new Map(f.booklets.map((b) => [b.id, b]));
+  const wrong = f.ors.filter((x) => x.officerId === o.id && x.bookletId).map((x) => ({ ...x, bk: bkId.get(x.bookletId) })).filter((x) => x.bk && x.bk.officerId !== o.id);
   if (wrong.length) add(`wrong|${wrong.length}`, `${wrong.length} OR${wrong.length > 1 ? 's' : ''} encoded in a booklet not issued to this officer: ${wrong.slice(0, 8).map((x) => x.serial).join(', ')}${wrong.length > 8 ? '…' : ''}.`);
   return out;
 }

@@ -230,7 +230,10 @@ function updNote() { const el = document.querySelector('.mrefresh'); if (el && U
 // The first sync after opening the app is shown at once (the records it brings are the starting point).
 let firstSync = true;
 window.addEventListener('sync-status', (e) => { if (e.detail && (e.detail.status === 'synced' || e.detail.status === 'error')) firstSync = false; });
-onChange((src) => (src === 'sync' ? (firstSync ? (firstSync = false, clearCache(), syncRedraw()) : (UPD.on = true, updNote())) : src === 'sync-own' ? syncRedraw() : render()));
+// This device's saves: several close together (a loop saving booklet by booklet) draw the screen once, after the last one.
+let soonT = null, drawing = null, again = false;
+const renderSoon = () => { clearTimeout(soonT); soonT = setTimeout(async () => { if (drawing) { again = true; return; } drawing = render(); try { await drawing; } finally { drawing = null; if (again) { again = false; renderSoon(); } } }, 40); };
+onChange((src) => (src === 'sync' ? (firstSync ? (firstSync = false, clearCache(), syncRedraw()) : (UPD.on = true, updNote())) : src === 'sync-own' ? syncRedraw() : renderSoon()));
 // Refresh: check for updates (send this device's changes, receive others'), then read and check everything again.
 let refreshing = false;
 async function doRefresh() {
