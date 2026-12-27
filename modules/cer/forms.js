@@ -1891,6 +1891,12 @@ export function lastChecksOf(f, examIds) {
 const isBeg = (b, from) => !!from && !!b.issuedDate && (b.issuedDate < from || (b.issuedDate === from && !!(b.issuedAsOf || b.beginAs)));
 // The beginning of a booklet: the count at the last cash exam's cut-off when it is in the system; otherwise the starting
 // balance (ORs on the last cash exam date with numbers in it were issued after the cut-off); otherwise the numbers unused by then.
+// The unused numbers of a booklet counted at the officer's cut-off on that date (a cash exam in the system), or null.
+function cutAt(f, b, date) {
+  const prev = (f.exams || []).filter((e) => e.officerId === b.officerId && (f.audits || []).find((a) => a.id === e.auditId)?.countDate === date);
+  for (const e of prev) { const ls = cutoffLines(f, e.id).filter((l) => l.bookletId === b.id && !l.np); if (ls.length) return mergeRanges(ls.flatMap((l) => l.ranges)); }
+  return null;
+}
 export function begRanges(f, b, from) {
   if (!isBeg(b, from)) return [];
   if (b.status === 'lost' && b.history?.some((h) => h.action === 'lost' && h.date < from)) return [];
@@ -2044,7 +2050,9 @@ export function beginningFormsOf(f, officerId, asOf) {
       && !(b.status === 'lost' && (b.history || []).some((h) => h.action === 'lost' && h.date <= asOf)))
     // Its unused numbers as of the last cash exam: a booklet entered with its unused numbers as of that day keeps them (ORs dated
     // that day were issued after the cut-off, as in the SAAF); otherwise the ORs up to that day are taken out.
-    .map((b) => ({ b, unused: rawUnused(b, asOf, b.beginDate === asOf && (Array.isArray(b.unusedAtStart) || !!b.usedBefore)), src: srcOf(b) })).filter((r) => r.unused.length)
+    // The last cash exam's cut-off in the system prevails (the series counted then; ORs dated that day with numbers among them
+    // were issued after the cut-off), as in the SAAF.
+    .map((b) => ({ b, unused: cutAt(f, b, asOf) || rawUnused(b, asOf, b.beginDate === asOf && (Array.isArray(b.unusedAtStart) || !!b.usedBefore)), src: srcOf(b) })).filter((r) => r.unused.length)
     .sort((x, y) => bkOrder(x.b, y.b));
 }
 // Booklets the officer received after the last cash exam, up to the count date (shown for information).
