@@ -454,6 +454,15 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
       fig.rangeIn = fig.rangeN - miss.length;
       if (miss.length) fig.issues.push(`${miss.length} OR${miss.length > 1 ? 's' : ''} of the range not yet encoded: ${rangesText(mergeRanges(miss))}.`);
     }
+    // Cash Ticket (Booklet No.) in the OR Range: Booklet No. and pieces per the hard copy, against the cash ticket lines encoded in it.
+    const bs = rec && !rec.pending && Array.isArray(rec.bnSer) ? rec.bnSer : [];
+    if (bs.length) {
+      const bnOf = (x) => +(BKS.find((b) => b.id === x.bookletId)?.bn || 0);
+      fig.bnN = 0; fig.bnIn = 0;
+      bs.forEach((y) => { const enc = list.filter((x) => x.bnLine && x.status !== 'cancelled' && bnOf(x) === +y.bn).reduce((n, x) => n + (+x.pcs || 0), 0);
+        fig.bnN += +y.pcs || 0; fig.bnIn += Math.min(enc, +y.pcs || 0);
+        if (enc !== +y.pcs) fig.issues.push(`Series Cash Ticket BN. ${y.bn}: ${(+y.pcs).toLocaleString('en-US')} pcs per the ${rec.kind || 'report'}; ${enc.toLocaleString('en-US')} pcs encoded in it.`); });
+    }
     if (rec && !rec.pending && rec.hardTotal !== null && rec.hardTotal !== undefined && rec.hardTotal !== '') fig.balanced = Math.abs(+rec.hardTotal - fig.coll) <= 0.004;
     const byForm = {}; list.filter((x) => !x.bnLine).forEach((x) => { (byForm[x.form] = byForm[x.form] || []).push(x.serial, maxSer(x)); });
     if (!rs.length) Object.entries(byForm).forEach(([k, ns]) => {
@@ -809,7 +818,7 @@ export async function collectionsView(ctx) {
     const fl = (x) => (x.fk ? remFormName(x.fk) + ' ' : ''), pr = R.sers.flatMap((x) => x.prev.map((p) => `· ${fl(x)}${p.nums} · ${p.rep} · ${p.noAmt ? 'not encoded' : '₱' + money(p.amt)}`)), cx = R.sers.filter((x) => x.cx.amt > 0.004).map((x) => `· ${fl(x)}${x.cx.nums} · ₱${money(x.cx.amt)}`);
     const tip = [...(pr.length ? [`₱${money(R.prevTot)} already presented:`, ...pr] : []), ...(cx.length ? [`₱${money(R.cxTot)} cancelled (no collection):`, ...cx] : []), `Reports ₱${money(R.perTot)} · should be ₱${money(R.shouldTot)}`].join('\n');
     return ` <span class="cd-ovwarn" title="${esc(`Overstated ₱${money(ov)}\n${tip}`)}" aria-label="Overstated ₱${money(ov)}">⚠</span>`; };
-  const needsWork = (g) => g.issues.some((x) => x.startsWith('Series ') || x.startsWith(NIB)) || (g.rec.madeFrom && !g.nOrs) || (hasRange(g) && g.rangeIn < g.rangeN) || loChk(g);
+  const needsWork = (g) => g.issues.some((x) => x.startsWith('Series ') || x.startsWith(NIB)) || (g.rec.madeFrom && !g.nOrs) || (hasRange(g) && g.rangeIn < g.rangeN) || (g.bnN && g.bnIn < g.bnN) || loChk(g);
   // The fund worked on: only its reports; the officer's other funds are named (with their counts) so nothing looks missing.
   const otherF = WF ? [...new Set(realFigs.map((g) => g.rec.fund || '').filter((x) => x && x !== WF))].map((x) => ({ x, n: realFigs.filter((g) => g.rec.fund === x).length })) : [];
   const fSel = WF;
@@ -831,7 +840,7 @@ export async function collectionsView(ctx) {
   const fundBox = WF ? `<span class="pill p-part">Working on: ${esc(WF)}</span>${otherF.map((g) => ` <a href="#" class="cd-link" data-wfund="${esc(g.x)}">${esc(g.x)} · ${g.n} ${K}${g.n === 1 ? '' : 's'}</a>`).join(' ·')} <a href="#" class="cd-link" data-wfund="">All funds</a>` : '';
   const sumTable = (pick) => realFigs.length ? `${loOnly ? (fundBox ? `<div class="cd-sortrow">${fundBox}</div>` : '') : `<div class="cd-sortrow"><label for="cd-rsort">Show</label><select class="input af-sm" id="cd-rsort"><option value="need" ${RSORT.v === 'need' ? 'selected' : ''}>Needs work first</option><option value="no" ${RSORT.v !== 'need' ? 'selected' : ''}>By ${KS0} No.</option></select>${fundBox ? `<span class="cd-sortsep"></span>${fundBox}` : ''}</div>`}<div class="af-tbl cd-scroll10 cd-sumbox"><table class="af-reg cd-sumtbl"><thead><tr><th scope="col">${KS0}</th><th scope="col">Fund</th><th scope="col">Date</th><th scope="col">Period</th><th scope="col">${pureLO ? 'Covered SCR / RCD' : 'OR Range'}</th><th scope="col" class="r">${pureLO ? 'Reports' : 'ORs'}</th><th scope="col" class="r">Collections</th><th scope="col" class="r">${isRem ? 'Remitted' : 'Deposited'}</th><th scope="col" class="r">${isRem ? 'Unremitted' : 'Undeposited'}</th>${pick && enc ? '<th scope="col"></th>' : ''}</tr></thead>
       <tbody>${realFigs.map((g) => `<tr ${pick ? `data-pick="${esc(g.id)}" tabindex="0"` : ''} class="${g.id === selId ? 'cd-on' : ''}"><td><b>${esc(repName({ ...g.rec, sameDay: false, dupe: 0 }, g.kind))}</b>${ovTag(g)}${loChk(g) ? ' <span class="cd-lowarn" title="Needs checking" aria-label="Needs checking">⚠</span>' : ''}${g.rec.bankCredit?.on ? ' <span class="pill p-part" title="Collections credited to bank: counted as deposited on their dates">Credited to bank</span>' : ''}${chkPill(g)}${g.rec.madeFrom ? ` <span class="crumb-i" title="${esc(`From ${g.rec.madeFrom.name || 'the LO'}'s RCD${g.rec.madeFrom.no ? ' ' + g.rec.madeFrom.no : ''} (made from the Liquidating Officer's records)`)}" aria-label="From the Liquidating Officer's RCD">ⓘ</span>` : ''}${g.rec.madeFrom && !g.nOrs ? ` <span class="pill p-flag">Remitted ₱${money(g.dep)} · collections not yet encoded</span>` : ''}</td><td>${esc(g.rec.fund)}</td><td>${esc(fmtDate(g.rec.date))}</td>
-        <td>${g.from ? esc(`${fmtDate(g.from)}–${fmtDate(g.to)}`) : '<span class="dim">—</span>'}</td>${pureLO ? (() => { const cv = covOf(g); return `<td class="cd-rng"><span class="cd-rngt" title="${esc(cv.title)}">${cv.text ? esc(cv.text) : '<span class="dim">—</span>'}</span></td><td class="r">${cv.n}</td>`; })() : `<td class="cd-rng">${hasRange(g) ? `<span class="cd-rngt" title="${esc(rangesShow({ ...g.rec, officerId: o.id }))}">${esc(rangesShow({ ...g.rec, officerId: o.id }))}</span> <small class="dim">· ${g.rangeIn} of ${g.rangeN}</small>${(() => { const t = (g.ors || []).some((x) => x.bnLine) ? rangeByForm(g.ors.filter((x) => x.bnLine)) : bnFromLO(f, g); return t ? `<br><span class="cd-rngt" title="${esc(t)}">${esc(t)}</span>` : ''; })()}` : (() => { const t = g.range.replace(/Accountable Form 51 – (Barangay|LGU) /g, 'AF 51 ') || (g.ors.some((x) => x.bnLine) ? '' : bnFromLO(f, g)), onlyBn = !!t && !(g.ors || []).some((x) => !x.bnLine) && /Booklet No\./.test(t); return `<span class="cd-rngt" title="${esc(t)}">${esc(t) || '—'}</span>${onlyBn ? '' : ' <small class="dim">· no range</small>'}`; })()}</td><td class="r">${orsText(g)}</td>`}
+        <td>${g.from ? esc(`${fmtDate(g.from)}–${fmtDate(g.to)}`) : '<span class="dim">—</span>'}</td>${pureLO ? (() => { const cv = covOf(g); return `<td class="cd-rng"><span class="cd-rngt" title="${esc(cv.title)}">${cv.text ? esc(cv.text) : '<span class="dim">—</span>'}</span></td><td class="r">${cv.n}</td>`; })() : `<td class="cd-rng">${hasRange(g) ? `<span class="cd-rngt" title="${esc(rangesShow({ ...g.rec, officerId: o.id }))}">${esc(rangesShow({ ...g.rec, officerId: o.id }))}</span> <small class="dim">· ${g.rangeIn} of ${g.rangeN}</small>${bnSerCell(g) ? `<br>${bnSerCell(g)}` : (() => { const t = (g.ors || []).some((x) => x.bnLine) ? rangeByForm(g.ors.filter((x) => x.bnLine)) : bnFromLO(f, g); return t ? `<br><span class="cd-rngt" title="${esc(t)}">${esc(t)}</span>` : ''; })()}` : bnSerCell(g) ? bnSerCell(g) : (() => { const t = g.range.replace(/Accountable Form 51 – (Barangay|LGU) /g, 'AF 51 ') || (g.ors.some((x) => x.bnLine) ? '' : bnFromLO(f, g)), onlyBn = !!t && !(g.ors || []).some((x) => !x.bnLine) && /Booklet No\./.test(t); return `<span class="cd-rngt" title="${esc(t)}">${esc(t) || '—'}</span>${onlyBn ? '' : ' <small class="dim">· no range</small>'}`; })()}</td><td class="r">${orsText(g)}</td>`}
         <td class="r">${money(g.coll)}</td><td class="r">${money(g.dep)}</td><td class="r">${money(g.end)}</td>
 ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.id)}">Edit</button></td>` : ''}</tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="5">Total, ${fSel ? esc(fSel) : `all ${KS0}`}</td><td class="r">${pureLO ? realFigs.reduce((n, g) => n + covOf(g).n, 0) : orsText({ ors: realFigs.flatMap((g) => g.ors || []) })}</td><td class="r">${money(r2(realFigs.reduce((n, g) => n + g.coll, 0)))}</td><td class="r">${money(r2(realFigs.reduce((n, g) => n + g.dep, 0)))}</td><td></td>${pick && enc ? '<td></td>' : ''}</tr></tfoot></table></div>`
@@ -2343,6 +2352,9 @@ const rangesTyped = (rs) => (rs || []).map(([a, z]) => (a === z ? `${a}` : `${a}
 // An OR (serial given) goes to the report whose OR Range includes its number; a report without a range takes, by date,
 // the ORs not in any range. Deposits and remittances (no serial) go by date.
 const hasRange = (g) => Array.isArray(g.rec.ranges) && g.rec.ranges.length > 0;
+// The Cash Ticket (Booklet No.) series typed in the OR Range: "Cash Ticket (Booklet No.) · BN. 100 · 35 pcs · 35 of 35 pcs".
+const bnSerCell = (g) => { const bs = Array.isArray(g.rec.bnSer) ? g.rec.bnSer : []; if (!bs.length) return '';
+  const t = bnPcsText('cashbn', bs.map((y) => [+y.bn, +y.pcs || 0])); return `<span class="cd-rngt" title="${esc(t)}">${esc(t)}</span> <small class="dim">· ${(g.bnIn || 0).toLocaleString('en-US')} of ${(g.bnN || 0).toLocaleString('en-US')} pcs</small>`; };
 const inRanges = (rs, n) => (rs || []).some(([a, z]) => a <= n && n <= z);
 function placeIn(chain, date, serial, form = '') {
   if (!chain) return '';
@@ -2673,17 +2685,25 @@ async function reportModal(c, K, g) {
   const typedIn = isNew ? [] : (rec.remittances || []).filter((m) => !m.fromCol && !m.beg);
   const typedT = r2(typedIn.reduce((n, m) => n + (+m.amount || 0), 0));
   // OR Range: one row per series with its form (as on the LO's lines).
-  const rfOpts = [...new Set([...(exam.forms || []), ...f.booklets.filter((b) => b.officerId === o.id && b.form !== 'chk' && !b.noSerial).map((b) => b.form)])].filter(Boolean);
+  const hasBn = (exam.forms || []).includes('cashbn') || f.booklets.some((b) => b.officerId === o.id && b.noSerial && b.form !== 'chk');
+  const rfOpts = [...new Set([...(exam.forms || []), ...f.booklets.filter((b) => b.officerId === o.id && b.form !== 'chk' && !b.noSerial).map((b) => b.form), ...(hasBn ? ['cashbn'] : [])])].filter(Boolean);
+  // Cash Ticket (Booklet No.): the row takes the Booklet No. and the pieces (no serial numbers).
+  const phA = (fk) => (fk === 'cashbn' ? 'Booklet No.' : 'OR From'), phZ = (fk) => (fk === 'cashbn' ? 'Pcs' : 'OR To');
   const rfName = (k) => (REM_FORMS.some(([x]) => x === remForm(k)) ? remFormName(k) : FORM_SHORT[k] || k);
   const rRow = (a = '', z = '', fk = '') => `<div class="rp-rrow"><select class="input rp-rf" aria-label="Form"><option value="">— Form —</option>${[...new Set([...rfOpts, ...(fk ? [fk] : [])])].map((k) => `<option value="${esc(k)}" ${k === fk ? 'selected' : ''}>${esc(rfName(k))}</option>`).join('')}</select>
-      <input class="input mono rp-ra" inputmode="numeric" placeholder="OR From" value="${esc(a)}" aria-label="OR From"><input class="input mono rp-rz" inputmode="numeric" placeholder="OR To" value="${esc(z)}" aria-label="OR To">
+      <input class="input mono rp-ra" inputmode="numeric" placeholder="${phA(fk)}" value="${esc(a)}" aria-label="${phA(fk)}"><input class="input mono rp-rz" inputmode="numeric" placeholder="${phZ(fk)}" value="${esc(z)}" aria-label="${phZ(fk)}">
       <button class="btn sm rp-rx" type="button" aria-label="Remove this range" title="Remove this range">✕</button></div>`;
-  const rows0 = (rec.ranges || []).length ? rec.ranges.map(([a, z], i) => rRow(a, z, rangeFormAt({ ...rec, officerId: o.id }, i))) : [rRow()];
+  const rows0 = (rec.ranges || []).length || (rec.bnSer || []).length ? [...(rec.ranges || []).map(([a, z], i) => rRow(a, z, rangeFormAt({ ...rec, officerId: o.id }, i))), ...(rec.bnSer || []).map((y) => rRow(y.bn, y.pcs, 'cashbn'))] : [rRow()];
   const readRows = (bg) => {
-    const list = [];
+    const list = [], bnSer = [];
     for (const r of $$('.rp-rrow', bg)) {
       const a = +$('.rp-ra', r).value.replace(/\D/g, ''), z = +$('.rp-rz', r).value.replace(/\D/g, '') || a, fk = $('.rp-rf', r).value;
       if (!a && !$('.rp-rz', r).value.trim()) continue;
+      if (fk === 'cashbn') { const q = +$('.rp-rz', r).value.replace(/\D/g, '');
+        if (!a) return { error: 'Type the Booklet No. of each cash ticket booklet.' };
+        if (!q) return { error: `Type the pieces of BN. ${a}.` };
+        if (bnSer.some((y) => y.bn === a)) return { error: `BN. ${a} is typed twice.` };
+        bnSer.push({ bn: a, pcs: q }); continue; }
       if (!a) return { error: 'Type the OR From of each range.' };
       if (z < a) return { error: `${a}–${z}: the first number is after the last.` };
       if (z - a > 20000) return { error: `${a}–${z} has ${z - a + 1} numbers. Check the range.` };
@@ -2692,14 +2712,15 @@ async function reportModal(c, K, g) {
     }
     list.sort((x, y) => x[0] - y[0]);
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (sameF(list[i][2], list[j][2]) && list[j][0] <= list[i][1] && list[i][0] <= list[j][1]) return { error: 'The ranges of the same form overlap.' };
-    return { ranges: list.map(([a, z]) => [a, z]), rangeForms: list.map((x) => x[2]) };
+    return { ranges: list.map(([a, z]) => [a, z]), rangeForms: list.map((x) => x[2]), bnSer: bnSer.sort((x, y) => x.bn - y.bn) };
   };
   const wireRows = (bg) => {
     const box = $('#rp-rows', bg);
     const wire1 = (r) => {
       $('.rp-rx', r).onclick = () => { if ($$('.rp-rrow', box).length > 1) r.remove(); else { $('.rp-ra', r).value = ''; $('.rp-rz', r).value = ''; } preview(bg); };
-      $('.rp-rf', r).onchange = () => { r.dataset.picked = '1'; preview(bg); };
-      const auto = () => { const n = +$('.rp-ra', r).value.replace(/\D/g, ''); if (!n || r.dataset.picked) return; const fk = bkFormAt(n, o.id);
+      $('.rp-rf', r).onchange = () => { r.dataset.picked = '1'; const fk = $('.rp-rf', r).value;
+        [['.rp-ra', phA(fk)], ['.rp-rz', phZ(fk)]].forEach(([k, t]) => { $(k, r).placeholder = t; $(k, r).setAttribute('aria-label', t); }); preview(bg); };
+      const auto = () => { const n = +$('.rp-ra', r).value.replace(/\D/g, ''); if (!n || r.dataset.picked || $('.rp-rf', r).value === 'cashbn') return; const fk = bkFormAt(n, o.id);
         if (fk) { const sel = $('.rp-rf', r); if (![...sel.options].some((x) => x.value === fk)) sel.add(new Option(rfName(fk), fk)); sel.value = fk; } };
       $('.rp-ra', r).addEventListener('change', () => { auto(); preview(bg); });
       ['.rp-ra', '.rp-rz'].forEach((k) => $(k, r).addEventListener('input', () => preview(bg)));
@@ -2717,6 +2738,7 @@ async function reportModal(c, K, g) {
         : `Remittances in this ${K}: <b>${n}</b> (typed ${typedIn.length}, ticked ${tk.length}) · <b>₱ ${money(all)}</b>${hard ? ` · hard copy ₱ ${money(hard)}: ${Math.abs(hard - all) < 0.005 ? '<b class="ok-t">agrees</b>' : `<b class="warn-t">difference ₱ ${money(Math.abs(r2(hard - all)))}</b>`}` : ''}.`; return; }
     const rr = readRows(bg);
     if (rr.error) { box.innerHTML = `<b class="warn-t">${esc(rr.error)}</b>`; return; }
+    if (!rr.ranges.length && rr.bnSer.length) { box.innerHTML = `Cash Ticket (Booklet No.): <b>${rr.bnSer.map((y) => `BN. ${y.bn} · ${y.pcs.toLocaleString('en-US')} pcs`).join('; ')}</b>. Encode its lines in tab 2 · Collections.`; return; }
     if (!rr.ranges.length) { box.textContent = `Type the OR Range of the ${K} to see which ORs go into it.`; return; }
     const rrec = { ...rr, officerId: o.id };
     const n = rr.ranges.reduce((t, [a, z]) => t + z - a + 1, 0), all = f.ors.filter((x) => x.officerId === o.id && inRec(rrec, x.serial, x.form));
@@ -2729,15 +2751,15 @@ async function reportModal(c, K, g) {
     const no = $('#rp-no', bg).value.trim(), date = $('#rp-date', bg).value, fund = $('#rp-fund', bg).value, hard = $('#rp-hard', bg).value.trim();
     if (!date) return bad(`Enter the ${K} date.`) || null;
     { const hit = f.reports.find((r) => !r.pending && !orphanShell(f, r) && r.id !== (g ? g.id : '') && r.officerId === o.id && (r.kind || K) === K && (r.fund || '') === fund && String(r.no).trim().toUpperCase() === no.toUpperCase()); if (no && hit) return hit.madeFrom ? bad(`${K} No. ${no} is already here (made from ${hit.madeFrom.name || 'the LO'}'s RCD${hit.madeFrom.no ? ' No. ' + hit.madeFrom.no : ''}). Open it to encode its collections.`) : dupReport(c, K, hit, bg); }
-    const rr = pureLO ? { ranges: [], rangeForms: [] } : readRows(bg);
+    const rr = pureLO ? { ranges: [], rangeForms: [], bnSer: [] } : readRows(bg);
     if (rr.error) return bad(rr.error) || null;
-    if (!pureLO && !rr.ranges.length) return bad(`Type the OR Range of the ${K}: the form, OR From and OR To of each series.`) || null;
+    if (!pureLO && !rr.ranges.length && !rr.bnSer.length) return bad(`Type the OR Range of the ${K}: the form, OR From and OR To of each series.`) || null;
     const clash = (chainOf(fund)?.figs || []).find((x) => x.id !== (g ? g.id : '') && hasRange(x) && x.rec.ranges.some(([a, z], i) => rr.ranges.some(([p, q], j) => p <= z && a <= q && sameF(rangeFormAt(x.rec, i), rr.rangeForms[j]))));
     if (clash) {
       const same = clash.rec.date === date && rangesTyped(clash.rec.ranges) === rangesTyped(rr.ranges);
       return bad(same ? `This ${K} is already entered (${repName(clash.rec, K)}).` : `Part of that range is already in ${repName(clash.rec, K)}.`) || null;
     }
-    const v = { no, date, fund, ranges: rr.ranges, rangeForms: rr.rangeForms, hardTotal: hard ? num(hard) : null, received: $('#rp-recv', bg).value, dupe: no ? 0 : dupeOf(f, o.id, K, date, fund, g ? g.id : undefined) };
+    const v = { no, date, fund, ranges: rr.ranges, rangeForms: rr.rangeForms, bnSer: rr.bnSer || [], hardTotal: hard ? num(hard) : null, received: $('#rp-recv', bg).value, dupe: no ? 0 : dupeOf(f, o.id, K, date, fund, g ? g.id : undefined) };
     { const bk = $('input[name="rp-bk"]:checked', bg); if (bk) { if (bk.value !== '1') v.bankCredit = null; else {
       const credits = []; for (const r of $$('.rp-bkrow', bg)) { const [di, ai] = $$('input', r), d = di.value, a = num(ai.value); if (!d && (a === null || ai.value.trim() === '')) continue;
         if (!d) return bad('Enter the date of each bank credit.') || null; if (a === null || !(a > 0)) return bad('Enter the amount of each bank credit.') || null; credits.push({ date: d, amount: r2(a) }); }
