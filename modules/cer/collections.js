@@ -847,10 +847,36 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
     : WF ? `<div class="empty"><b>No ${esc(WF)} ${KS0} for this officer.</b>${otherF.length ? otherF.map((g) => `<a href="#" class="cd-link" data-wfund="${esc(g.x)}">${esc(g.x)}: ${g.n} ${K}${g.n === 1 ? '' : 's'}</a>`).join(' · ') + ' · ' : ''}<a href="#" class="cd-link" data-wfund="">All funds</a>${enc ? ` · or press + ${K} to enter one.` : ''}</div>`
     : `<div class="empty"><b>No ${KS0} encoded for this officer yet.</b>${enc ? `Press + ${K} to enter one.` : ''}</div>`;
   const tip = `Each ${K} is entered once, from the hard copy. ORs, deposits${isLO ? ' and remittances' : ''} dated on or before an ${K}'s date go into it; those dated after the last ${K} wait for the next one. The ${isRem ? 'unremitted' : 'undeposited'} balance carries from one ${K} to the next of the same fund.${usedKinds.includes('SCR') ? ' The SCD is for AF 51 deposited in the bank; the SCR is for CTC remitted to the MTO.' : ''}`;
+  // Reports holding this officer's ORs of this cash examination that the list does not show: each said with the reason,
+  // so a wrong date, type, fund or officer can be seen and fixed (Edit when it is in this officer's records).
+  const hiddenNote = () => {
+    const listed = new Set(realFigs.map((g) => g.id)), lx = exam.lastExamDate || '', cd = audit.countDate || '';
+    const by = new Map();
+    f.ors.forEach((x) => { if (x.officerId !== o.id || !x.reportId || listed.has(x.reportId) || kindOfForm(lgu, x.form) !== VK) return;
+      if (x.date && ((lx && x.date < lx) || (cd && x.date > cd))) return;
+      const e = by.get(x.reportId) || { n: 0, lo: Infinity, hi: -Infinity }; e.n++; e.lo = Math.min(e.lo, +x.serial); e.hi = Math.max(e.hi, +x.serial); by.set(x.reportId, e); });
+    const lines = [...by.entries()].map(([id, e]) => {
+      const r = f.reports.find((y) => y.id === id), oth = r && r.officerId !== o.id && f.officers.find((y) => y.id === r.officerId);
+      if (r && WF && (r.fund || '') !== WF) return '';
+      const why = !r ? 'it was deleted (its ORs still carry its number)'
+        : r.officerId !== o.id ? `it is under another officer: ${oth ? `${oth.name}${refs.lgu[oth.lguId] ? ' · ' + agencyName(refs, refs.lgu[oth.lguId]) : ''}` : 'an officer no longer in the list'}`
+        : r.pending ? 'it is not submitted (pending)'
+        : (r.kind || VK) !== VK ? `it is saved as ${r.kind}${allKinds.includes(r.kind) ? ` (choose “${KIND_PICK[r.kind] || r.kind}” in Report above)` : ''}`
+        : !(fig.funds || []).includes(r.fund || '') ? `its fund “${r.fund || '(none)'}” is not among this officer's funds`
+        : !r.date ? 'it has no date'
+        : lx && r.date <= lx ? `it is dated ${fmtDate(r.date)}, on or before the last cash exam (${fmtDate(lx)})`
+        : cd && r.date > cd ? `it is dated ${fmtDate(r.date)}, after the cash count (${fmtDate(cd)})`
+        : `reason not found (type ${r.kind || '—'}, fund ${r.fund || '—'}, date ${fmtDate(r.date)}${r.madeFrom ? `, made from ${r.madeFrom.name || 'the Treasurer'}'s RCD` : ''})`;
+      const name = r ? (r.no ? `${r.kind || VK} ${r.no}` : repName(r, VK)) : 'A report';
+      const act = r && fig.byId[r.id] ? ` <button class="btn sm" type="button" data-editrep="${esc(r.id)}">Edit</button>` : r && (r.kind || VK) !== VK && allKinds.includes(r.kind) ? ` <a href="#" class="cd-link" data-gokind="${esc(r.kind)}">Show ${esc(r.kind)}</a>` : '';
+      return `<li><b>${esc(name)}</b> (${e.n} OR${e.n === 1 ? '' : 's'}, ${e.lo}–${e.hi}): ${esc(why)}.${act}</li>`;
+    }).filter(Boolean);
+    return lines.length ? `<div class="msg warn cd-hidden"><b>Not in this list, though ORs of this cash examination are in ${lines.length === 1 ? 'it' : 'them'}:</b><ul>${lines.join('')}</ul></div>` : '';
+  };
   mk('setup');
   const repBody = `<div class="cd-scdhead"><h3 class="cer-h3">${KS0} of this officer</h3><span class="crumb-i" title="${esc(tip)}">ⓘ</span>
       <span class="cd-scdbtns">${enc ? usedKinds.map((k) => `<button class="btn primary sm" type="button" data-newrep="${k}">+ ${k}</button>`).join('') : ''}<button class="btn sm" type="button" id="cd-funds">Funds (${funds.length})</button><button class="btn sm" type="button" id="cd-sumxls2">Export to Excel</button></span></div>
-    ${sumTable(true)}`;
+    ${hiddenNote()}${sumTable(true)}`;
   mk('RCD list');
 
   /* ----- 2 · Collections ----- */
@@ -1328,6 +1354,7 @@ function wireAll(c) {
   // + SCD / + SCR opens a window for a new report; Edit on a row opens it for that report.
   $$('[data-newrep]').forEach((b) => { b.onclick = () => reportModal(c, b.dataset.newrep, null); });
   $$('[data-editrep]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const g = c.fig.byId[b.dataset.editrep]; if (g) reportModal(c, g.kind, g); }; });
+  $$('[data-gokind]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); go({ k: a.dataset.gokind, r: '' }); }; });
   const pendRec = async (patch) => {
     const id = cur.pending ? cur.id : selId;
     const base = cur.rec && cur.rec.lguId ? strip(cur.rec) : { lguId: audit.lguId, officerId: o.id, kind: K, fund: curFund, pending: true, deposits: [], remittances: [] };
