@@ -203,6 +203,16 @@ export function afterCut(f, x, exam) {
   if (!l) return false;
   return (l.ranges || []).some(([a, z]) => +a <= n && n <= +z);
 }
+// A report dated on a cash count day (date) whose OR series, or ORs, are among the unused forms counted at the officer's cut-off
+// that day: issued after the count, so the report is the next cash examination's.
+export function afterCutRep(f, r, date) {
+  const exs = (f.exams || []).filter((e) => e.officerId === r.officerId && (f.audits || []).find((a) => a.id === e.auditId)?.countDate === date);
+  const ls = exs.flatMap((e) => cutoffLines(f, e.id)).filter((l) => !l.np && !l.ns); if (!ls.length) return false;
+  const hit = (n, form) => ls.some((l) => (l.form ? sameF(l.form, form) || !form : true) && +l.from <= n && n <= +l.to && (l.ranges || []).some(([a, z]) => +a <= n && n <= +z));
+  const rs = Array.isArray(r.ranges) ? r.ranges : [];
+  if (rs.some(([a, z], i) => { const fm = (r.rangeForms || [])[i] || ''; for (let n = +a; n <= +(z || a) && n - +a < 5000; n++) if (hit(n, fm)) return true; return false; })) return true;
+  return (f.ors || []).some((x) => x.reportId === r.id && x.date === date && afterCut(f, x, exs.find((e) => cutoffLines(f, e.id).length)));
+}
 export const orInScope = (f, x, from, to, exam) => !!x.date && x.date <= to && !(x.date === to && afterCut(f, x, exam)) && (!from || x.date > from || (x.date === from && !begOr(f, x, from, begRangesOf(exam))));
 const orAmount = (o) => (o.status === 'cancelled' || o.beg ? 0 : r2((o.items || []).reduce((n, i) => n + (+i.amt || 0), 0)));
 const maxSer = (x) => (x.range ? +x.serialTo : +x.serial);
@@ -338,8 +348,11 @@ export function figuresOf(f, o, funds, countDate, lgu, exam = null, light = fals
   // (its ending is this exam's beginning) and do not count here. A report dated after it that still holds ORs of before the
   // cut-off shows them as Before the period, their amount in the beginning balance.
   const cutPrev = exam?.lastExamDate || carriedFrom;
-  const reals = f.reports.filter((r) => r.officerId === o.id && !r.pending && !orphanShell(f, r) && !(cutPrev && r.date && r.date <= cutPrev));
-  const oldReps = cutPrev ? f.reports.filter((r) => r.officerId === o.id && !r.pending && !orphanShell(f, r) && r.date && r.date <= cutPrev) : [];
+  // The series decides, not the date: a report dated ON the last cash exam whose OR series are among the unused counted at that
+  // cut-off (issued after the count) belongs to this cash exam.
+  const prevOld = (r) => cutPrev && r.date && (r.date < cutPrev || (r.date === cutPrev && !afterCutRep(f, r, cutPrev)));
+  const reals = f.reports.filter((r) => r.officerId === o.id && !r.pending && !orphanShell(f, r) && !prevOld(r));
+  const oldReps = cutPrev ? f.reports.filter((r) => r.officerId === o.id && !r.pending && !orphanShell(f, r) && prevOld(r)) : [];
   const oldIds = new Set(oldReps.map((r) => r.id));
   const allFunds = [...new Set([...funds, ...reals.map((r) => r.fund), ...ors.map((x) => x.fund).filter(Boolean)])];
   const begR = begRangesOf(exam);
@@ -772,7 +785,9 @@ export async function collectionsView(ctx) {
   const realFigs = fig.keys.filter((k) => usedKinds.includes(fig.chains[k].kind)).flatMap((k) => fig.chains[k].figs)
     // Only the reports of this cash examination: dated after the last cash exam, up to the cash count (the others belong to
     // the previous or the next cash examination and show there).
-    .filter((g) => !g.rec.date || ((!exam.lastExamDate || g.rec.date > exam.lastExamDate) && (!audit.countDate || g.rec.date <= audit.countDate))).sort(byRepNo);
+    // A report dated on a count day goes by its series: those counted unused at that cut-off are the next cash exam's.
+    .filter((g) => !g.rec.date || ((!exam.lastExamDate || g.rec.date > exam.lastExamDate || (g.rec.date === exam.lastExamDate && afterCutRep(f, { ...g.rec, id: g.id }, exam.lastExamDate)))
+      && (!audit.countDate || g.rec.date < audit.countDate || (g.rec.date === audit.countDate && !afterCutRep(f, { ...g.rec, id: g.id }, audit.countDate))))).sort(byRepNo);
   // Needs work: a "Check" flag, collections not yet encoded, or ORs of its range not yet encoded.
   // The LO's own RCD (not a collector's): anything to check, or nothing encoded in it at all → an orange ⚠ beside its No.
   const loOnly = isLO && !forms.length;
@@ -883,7 +898,7 @@ ${pick && enc ? `<td><button class="btn sm" type="button" data-editrep="${esc(g.
   const nyrOrs = () => Object.values(fig.chains).filter((ch) => usedKinds.includes(ch.kind)).flatMap((ch) => ch.pend.ors);
   // All of this officer: this cash exam's ORs; those in a report of the previous exam (dated on or before the last cash exam)
   // stay with that exam and are not listed here.
-  const prevRep = new Set(exam.lastExamDate ? f.reports.filter((r) => r.officerId === o.id && !r.pending && r.date && r.date <= exam.lastExamDate).map((r) => r.id) : []);
+  const prevRep = new Set(exam.lastExamDate ? f.reports.filter((r) => r.officerId === o.id && !r.pending && r.date && (r.date < exam.lastExamDate || (r.date === exam.lastExamDate && !afterCutRep(f, r, exam.lastExamDate)))).map((r) => r.id) : []);
   const listOrs = (show === 'all' ? f.ors.filter((x) => x.officerId === o.id && !prevRep.has(x.reportId)) : show === 'nyr' ? nyrOrs() : cur.ors).slice().sort((a, b) => String(a.form).localeCompare(String(b.form)) || a.serial - b.serial);
   const orKey = `${o.id}|${selId}|${show || ''}`, orAll = ORLIST.all === orKey || !!ORLIST.q;
   const shownOrs = orAll || listOrs.length <= 100 ? listOrs : listOrs.slice(-100);
