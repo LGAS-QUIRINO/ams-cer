@@ -124,7 +124,7 @@ async function mergeOfficers(refs, cer, fromId, toId) {
     return false; }
   const what = plan.out.map((x) => `${x.hits.length} ${x.label}${x.hits.length === 1 ? '' : 's'}`).join(', ');
   const ok = await modal({ title: 'Merge officers',
-    body: `<p style="margin-top:0"><b>${esc(A.name)}</b>${A.designation ? ' · ' + esc(A.designation) : ''} will be merged into <b>${esc(B.name)}</b>${B.designation ? ' · ' + esc(B.designation) : ''}.</p>
+    body: `<p style="margin-top:0"><b>${esc(A.name)}</b>${A.designation ? ' · ' + esc(A.designation) : ''}${A.lguId !== B.lguId ? ' · ' + esc(agencyName(refs, refs.lgu[A.lguId])) : ''} will be merged into <b>${esc(B.name)}</b>${B.designation ? ' · ' + esc(B.designation) : ''}${A.lguId !== B.lguId ? ' · ' + esc(agencyName(refs, refs.lgu[B.lguId])) : ''}.</p>
       <p>${what ? `Moved to ${esc(B.name)}: ${esc(what)}.` : `${esc(A.name)} has no records yet.`} Then ${esc(A.name)} is removed from the list of officers.</p>
       <div class="msg warn">A merge cannot be undone easily. Check that both are the same person.</div>`,
     buttons: [{ label: 'Cancel', value: null }, { label: 'Merge', cls: 'primary', value: 'go' }] });
@@ -135,15 +135,23 @@ async function mergeOfficers(refs, cer, fromId, toId) {
   return B.id;
 }
 // Pick which one to keep: the officer `fromId` merged into one chosen from `cands` (the same person first).
-async function mergeModal(refs, cer, fromId, cands) {
-  const A = cer.officers.find((x) => x.id === fromId); if (!A || !cands.length) return false;
+// `cross`: the same person under another auditee of the municipality: merged INTO this one (the auditee where the merge is done keeps it).
+async function mergeModal(refs, cer, fromId, cands, cross = []) {
+  const A = cer.officers.find((x) => x.id === fromId); if (!A || !(cands.length + cross.length)) return false;
+  const isX = new Set(cross.map((x) => x.id));
+  cands = [...cross, ...cands];
   let pick = null;
   await modal({ title: `Merge ${A.name} with…`,
-    body: `<p class="hint" style="margin-top:0">Choose the officer to keep. Everything under ${esc(A.name)} goes to that name, then ${esc(A.name)} is removed.</p>
-      <div class="field"><label for="mg-to">Keep</label><select class="input" id="mg-to">${cands.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}${x.designation ? ' · ' + esc(x.designation) : ''}${personKey(x.name) === personKey(A.name) ? ' (same person)' : ''}</option>`).join('')}</select></div>`,
+    body: `${cands.length > cross.length ? `<p class="hint" style="margin-top:0">Same auditee: choose the officer to keep. Everything under ${esc(A.name)} goes to that name, then ${esc(A.name)} is removed.</p>` : ''}
+      ${cross.length ? `<p class="hint" style="margin-top:0">Under another auditee: that record is merged into ${esc(A.name)} of ${esc(agencyName(refs, refs.lgu[A.lguId]))} (this one is kept).</p>` : ''}
+      <div class="field"><label for="mg-to">${cross.length ? 'Merge with' : 'Keep'}</label><select class="input" id="mg-to">${cands.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}${x.designation ? ' · ' + esc(x.designation) : ''}${isX.has(x.id) ? ` · ${esc(agencyName(refs, refs.lgu[x.lguId]))} (other auditee: merged into this one)` : personKey(x.name) === personKey(A.name) ? ' (same person · kept)' : ' (kept)'}</option>`).join('')}</select></div>`,
     buttons: [{ label: 'Cancel', value: null }, { label: 'Next', cls: 'primary', value: 'ok', check: (bg) => { pick = $('#mg-to', bg).value; return !!pick; } }] });
-  return pick ? mergeOfficers(refs, cer, fromId, pick) : false;
+  if (!pick) return false;
+  return isX.has(pick) ? ((await mergeOfficers(refs, cer, pick, fromId)) ? fromId : false) : mergeOfficers(refs, cer, fromId, pick);
 }
+// The same person (same name) under the other auditees of the municipality (the LGU and its barangays).
+const crossOf = (refs, cer, o) => { const m = (id) => { const l = refs.lgu[id]; return l ? munOf(refs, l) : ''; }, mo = m(o.lguId), k = personKey(o.name);
+  return mo && k ? cer.officers.filter((x) => x.id !== o.id && x.lguId !== o.lguId && m(x.lguId) === mo && personKey(x.name) === k) : []; };
 // This officer's latest exam before the given cash count date (any cash examination).
 function prevExam(cer, officerId, countDate, examId) {
   if (!officerId || !countDate) return null;
@@ -678,13 +686,15 @@ function officerHtml(refs, cer, st, edit) {
         ${edit ? `${stockReg ? `<a class="btn" href="#/cer/forms?lgu=${esc(stockReg)}&mv=starting&open=1">+ Add to the Custodian's Stock</a> ` : ''}${stockReg && onlyCust ? '' : '<button class="btn" type="button" id="cer-addbeg">+ Add Beginning Forms</button>'}` : ''}</div>`;
   // Names that look doubled (the same person under two spellings): flagged, with Merge for an auditor.
   const dupes = []; offs.forEach((x) => { const k = personKey(x.name); if (!k) return; const g = dupes.find((d) => d.k === k); if (g) g.list.push(x); else dupes.push({ k, list: [x] }); });
-  const dupBox = dupes.filter((d) => d.list.length > 1).map((d) => `<div class="msg warn cer-dupes">${d.list.map((x) => `<b>${esc(x.name)}</b>`).join(' and ')} look like the same person.${edit && isAuditor(refs) ? ` <a href="#" data-mergepair="${esc(d.list.map((x) => x.id).join('|'))}">Merge</a>` : ''}</div>`).join('');
+  const xo = o ? crossOf(refs, cer, o) : [];
+  const xBox = xo.length ? `<div class="msg warn cer-dupes"><b>${esc(o.name)}</b> is also under ${xo.map((x) => `<b>${esc(agencyName(refs, refs.lgu[x.lguId]))}</b>${x.designation ? ' (' + esc(x.designation) + ')' : ''}`).join(', ')}: the same person?${edit && isAuditor(refs) ? ' Use <b>Merge with…</b> below to merge it into this one.' : ''}</div>` : '';
+  const dupBox = xBox + dupes.filter((d) => d.list.length > 1).map((d) => `<div class="msg warn cer-dupes">${d.list.map((x) => `<b>${esc(x.name)}</b>`).join(' and ')} look like the same person.${edit && isAuditor(refs) ? ` <a href="#" data-mergepair="${esc(d.list.map((x) => x.id).join('|'))}">Merge</a>` : ''}</div>`).join('');
   return `${acc('officer', 'Officer and Functions', h.officer, `${dupBox}<div class="cer-g3">
       <div class="field"><label for="cer-officer">Accountable Officer</label>
         <select class="input" id="cer-officer" ${dis}><option value="">— Choose the officer —</option>
           ${offs.map((x) => `<option value="${esc(x.id)}" ${x.id === st.officerId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
           ${edit ? '<option value="__new">+ Add new officer…</option>' : ''}</select>
-        ${o ? `<span class="hint">Designation: ${esc(o.designation || '—')}${edit ? ` · <a href="#" id="cer-edit-off">Edit officer</a>${isAuditor(refs) && offs.length > 1 ? ` · <a href="#" id="cer-merge-off">Merge with…</a>` : ''}` : ''}</span>` : ''}</div>
+        ${o ? `<span class="hint">Designation: ${esc(o.designation || '—')}${edit ? ` · <a href="#" id="cer-edit-off">Edit officer</a>${isAuditor(refs) && (offs.length > 1 || crossOf(refs, cer, o).length) ? ` · <a href="#" id="cer-merge-off">Merge with…</a>` : ''}` : ''}</span>` : ''}</div>
       <fieldset class="field cer-span2"><legend>Accountability functions (tick all that apply)</legend>
         <div class="cer-chips">${funcs.map(([k, label]) => `<label class="cer-chip"><input type="checkbox" data-func="${k}" ${chk(st.functions, k)} ${dis}> ${esc(label)}</label>`).join('')}</div>
         ${isBrgy(lgu) ? '<span class="hint">Barangay Treasurer: collecting and disbursing accountabilities are computed separately.</span>' : ''}</fieldset>
@@ -811,15 +821,15 @@ function wireSetup(refs, cer, q, rerender) {
       if (v) await store.save('cer_officers', o.id, { lguId: o.lguId, ...v }, by(refs));
     };
     // Merge: the setup is saved first (the merge rewrites the records), then the screen reloads with the officer kept.
-    const doMerge = async (fromId, cands) => {
+    const doMerge = async (fromId, cands, cross = []) => {
       if (DRAFT && DRAFT.dirty) { toast('Save the Audit Setup first, then merge.', 'bad'); return; }
-      const to = await mergeModal(refs, cer, fromId, cands);
+      const to = await mergeModal(refs, cer, fromId, cands, cross);
       if (to) { if (st.officerId === fromId) st.officerId = to; DRAFT = null; window.dispatchEvent(new HashChangeEvent('hashchange')); }
     };
     const mg = $('#cer-merge-off');
     if (mg) mg.onclick = (e) => { e.preventDefault(); const o = cer.officers.find((x) => x.id === st.officerId); if (!o) return;
       const others = cer.officers.filter((x) => x.lguId === o.lguId && x.id !== o.id), k = personKey(o.name);
-      doMerge(o.id, [...others.filter((x) => personKey(x.name) === k), ...others.filter((x) => personKey(x.name) !== k).sort((a, b) => a.name.localeCompare(b.name))]); };
+      doMerge(o.id, [...others.filter((x) => personKey(x.name) === k), ...others.filter((x) => personKey(x.name) !== k).sort((a, b) => a.name.localeCompare(b.name))], crossOf(refs, cer, o)); };
     $$('[data-mergepair]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); const ids = a.dataset.mergepair.split('|'), list = ids.map((id) => cer.officers.find((x) => x.id === id)).filter(Boolean);
       // The shorter spelling goes into the fuller one (LOURDES DIMMOCLO into LOURDES B. DIMMOCLO); the keep box can change it.
       const keep = list.slice().sort((x, y) => y.name.length - x.name.length)[0]; const from = list.find((x) => x !== keep);
